@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v216';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v217';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -850,9 +850,12 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w15',
+  v: 'w16',
   items: [
-    '\ud83d\uddc2\ufe0f <b>Projects</b> \u2014 a new screen in the \u2630 menu. Anything with an outcome and more than one step: a launch, a renovation, a course, a side business. Each project holds milestones, steps, a decision log and links, and shows one honest badge \u2014 <i>On track</i>, <i>Due in 3d</i>, <i>4d overdue</i> or <i>Untouched 12d</i>. The bit no other project tracker can do: hours come from <b>time you actually logged</b>, not hours you typed in. Tap \u25b6 Start timing on a project, or pick the project when you stop a timer. A block belongs to one project or none, so two projects that both use \u201cWork\u201d never claim the same hours \u2014 and a project with nothing tagged says so instead of showing a comforting zero.',
+    '\ud83c\udfc5 <b>The trophy case, rebuilt</b> \u2014 every award used to be the same grey pill, so a 365-day streak looked exactly like a 3-day one, and the 49 you had not earned were invisible. Each award is now a <b>ranked medal</b> \u2014 Bronze through Diamond by how far up its family\u2019s ladder it sits \u2014 and the locked ones are shown too, dimmed, with exactly how far off you are. A progress ring counts your collection, and there is a per-family bar so you can see which ladder you are furthest up. The five metals were contrast-checked as text in light, navy and black, and every medal writes its rank in words, so none of it depends on telling two colours apart.',
+    '\ud83d\udcf1 <b>Share cards default to Story</b> \u2014 9:16 instead of 4:5, because that is the shape Instagram, WhatsApp and Snapchat stories actually use full-screen; a 4:5 post gets letterboxed there. Change it once and it is remembered.',
+    '\ud83e\udde9 <b>Untracked time, filled in by asking</b> \u2014 the Time screen now finds the stretches of a past day you never tracked and, where your own history actually supports a guess, asks: \u201c09:00\u201311:15 \u2014 were you \ud83d\udcbc Work?\u201d Tap yes and it is logged. It only names an activity when you logged it in that same window on at least 3 other days, it counts weekdays and weekends separately (sleep and work are exactly what differ), and it always shows the support \u2014 \u201c6 of your last 9 tracked weekdays\u201d \u2014 so you can judge the guess rather than trust it. Nothing is ever filled in on its own, and \u201cleave blank\u201d is remembered.',
+    '\ud83d\uddc2\ufe0f <b>Projects</b> \u2014 a new screen in the \u2630 menu. Anything with an outcome and more than one step: a launch, a renovation, a course, a side business. Each project holds milestones, steps, a decision log and links, and shows one honest badge \u2014 <i>On track</i>, <i>Due in 3d</i>, <i>4d overdue</i> or <i>Untouched 12d</i>. The bit no other project tracker can do: hours come from <b>time you actually logged</b>, not hours you typed in. Time on a project is logged <b>as that project</b> \u2014 not under a borrowed tag \u2014 so it shows on your 24-hour timeline as \ud83d\uddc2\ufe0f the project name, in its own colour, and appears by name in where-the-time-went. Start it from the project or from the Projects row on the Time screen. A block belongs to one project or none, so two projects never claim the same hours \u2014 and a project with nothing tracked says so instead of showing a comforting zero.',
     '📊 <b>Stats looks like something now</b> — the overview opened with six identical grey boxes and no sense of direction. It now leads with your streak, then Mood, Energy and Polymath each with a 14-day sparkline and an arrow comparing this week to the one before. The three colours were checked for colour-blind readability and contrast in both light and dark, not just picked because they looked nice.',
     '🔔 <b>Notification fixes</b> — please update in the Play Store. Daylog\'s notifications showed a generic "i" instead of an icon, because there was no notification icon at all; there is now. And the activity-timer notification counts <b>live</b> — Android ticks it itself, so it keeps counting with the app closed, instead of just saying when you started. Pause and Stop are proper buttons.',
     '🏆 <b>Awards moved</b> — the trophy case is now its own screen in the ☰ menu, so Stats keeps all four of its tabs (Health was getting pushed off the edge on smaller phones).',
@@ -2375,7 +2378,25 @@ let TIME_ACTS_ALL = actCfg();
 /* visible activities = non-hidden defaults + non-hidden customs */
 function allActs() { return TIME_ACTS_ALL.filter(a => !a.hidden).concat(DB.timeacts().filter(a => !a.hidden)); }
 /* lookups include hidden ones so old timeline blocks still render right */
-function actById(id) { return TIME_ACTS_ALL.concat(DB.timeacts()).find(a => a.id === id) || { id, emoji: '⏱️', name: id, color: '#64748b' }; }
+/* Project timers get their own identity rather than borrowing a category tag. Three projects
+   all timed as "Work" were indistinguishable on the 24h timeline, in the legend, in the
+   where-the-time-went breakdown and in the Android notification — all four of which resolve a
+   block through this one function, so teaching it about `pj:<id>` fixes every one of them.
+
+   `dp.pjnames` is a tombstone written when a project is deleted: without it, that project's
+   past blocks would resolve to the raw string "pj:pj1787…" forever. History stays readable. */
+const PJ_ACT = 'pj:';
+function actById(id) {
+  if (typeof id === 'string' && id.indexOf(PJ_ACT) === 0) {
+    const pid = id.slice(PJ_ACT.length);
+    const live = (safeParse(localStorage.getItem('dp.projects'), []) || []).find(x => x.id === pid);
+    if (live) return { id, emoji: '🗂️', name: live.name, color: live.color || '#5570dd', project: pid };
+    const gone = safeParse(localStorage.getItem('dp.pjnames'), {})[pid];
+    if (gone) return { id, emoji: '🗂️', name: gone.name, color: gone.color || '#5f6b85', project: pid, gone: true };
+    return { id, emoji: '🗂️', name: 'Former project', color: '#5f6b85', project: pid, gone: true };
+  }
+  return TIME_ACTS_ALL.concat(DB.timeacts()).find(a => a.id === id) || { id, emoji: '⏱️', name: id, color: '#64748b' };
+}
 
 let ttDate = todayStr();       // day being viewed on the timeline
 let ttSelSeg = null;           // selected segment id (shows the edit card)
@@ -2521,10 +2542,23 @@ function renderTime() {
       style="--c:${a.color}"><span class="emoji">${a.emoji}</span><span>${escapeHtml(a.name)}</span>${on ? '<span class="live">●</span>' : ''}</button>`;
   }).join('');
 
+  /* Project time is a real category now, so it has to be startable from the place people
+     start timers — not only from inside the project. Same identity either way: act
+     'pj:<id>', tagged with the project id. */
+  const pjChips = (typeof pjAll === 'function' ? pjAll() : []).filter(x => x.status !== 'done');
+  const projectRow = pjChips.length ? `
+    <div class="pj-chiprow-h">Projects</div>
+    <div class="act-grid">${pjChips.map(x => {
+      const on = run && run.pid === x.id;
+      return `<button class="act-chip ${on ? 'on' : ''}" data-act-start="${PJ_ACT}${x.id}" data-act-pid="${x.id}"
+        style="--c:${x.color}"><span class="emoji">🗂️</span><span>${escapeHtml(x.name)}</span>${on ? '<span class="live">●</span>' : ''}</button>`;
+    }).join('')}</div>` : '';
+
   const isToday = ttDate === todayStr();
   const manual = ttShowManual ? `
     <div class="tt-manual">
-      <select id="tt-m-act">${allActs().map(a => `<option value="${a.id}">${a.emoji} ${escapeHtml(a.name)}</option>`).join('')}</select>
+      <select id="tt-m-act">${allActs().map(a => `<option value="${a.id}">${a.emoji} ${escapeHtml(a.name)}</option>`).join('')}${
+        pjChips.map(x => `<option value="${PJ_ACT}${x.id}">🗂️ ${escapeHtml(x.name)}</option>`).join('')}</select>
       <input type="time" id="tt-m-start"><span class="hint">to</span><input type="time" id="tt-m-end">
       <button class="btn btn-primary btn-sm" id="tt-m-save">Add</button>
     </div>` : '';
@@ -2534,6 +2568,7 @@ function renderTime() {
     <div class="card">
       <h2>Switch to <span class="hint">tapping switches instantly — the old timer stops itself</span></h2>
       <div class="act-grid">${chips}</div>
+      ${projectRow}
       <div class="task-add" style="margin-top:10px">
         <input type="text" id="tt-newact" placeholder="Add your own activity… (e.g. Cooking)" autocomplete="off">
         <button class="btn btn-ghost btn-sm" id="tt-newact-add">Add</button>
@@ -2551,6 +2586,7 @@ function renderTime() {
       ${manual}
     </div>
     ${segEditHTML()}
+    ${gapCardHTML(ttDate)}
     <div class="card">
       <h2>⏳ Where the ${isToday ? 'day is going' : 'day went'} <span class="hint">${prettyDate(ttDate)}</span></h2>
       ${timeTotalsHTML(ttDate)}
@@ -2765,7 +2801,7 @@ setInterval(() => {
 document.addEventListener('click', (ev) => {
   if (!document.getElementById('s-time').classList.contains('on')) return;
   const st = ev.target.closest('[data-act-start]');
-  if (st) { startAct(st.dataset.actStart); return; }
+  if (st) { startAct(st.dataset.actStart, st.dataset.actPid || ''); return; }
   if (ev.target.id === 'tt-stop') { const run = runningSeg(); if (run) startAct(run.act); return; }   // startAct on the running act = stop
   const sg = ev.target.closest('[data-seg]');
   if (sg) { ttSelSeg = (ttSelSeg === sg.dataset.seg) ? null : sg.dataset.seg; renderTime(); return; }
@@ -2785,7 +2821,12 @@ document.addEventListener('click', (ev) => {
     if (sv === ev2) { toast('Start and end are the same', true); return; }
     if (b <= a) b += 86400000;   // end earlier than start → it crosses midnight (e.g. 23:00 → 07:00 sleep)
     const log = DB.timelog(); const now = Date.now();
-    log.push({ id: 'ts' + now, act, start: a, end: b, upd: now });
+    let mid = 'ts' + now, mn = 0;
+    while (log.some(x => x.id === mid)) mid = 'ts' + now + '-' + (++mn);
+    const mblk = { id: mid, act, start: a, end: b, upd: now };
+    // A manual block picked as a project must count toward it, not just look like it.
+    if (act.indexOf(PJ_ACT) === 0) mblk.pid = act.slice(PJ_ACT.length);
+    log.push(mblk);
     log.sort((x, y) => x.start - y.start);
     DB.saveTimelog(log); ttShowManual = false; renderTime(); toast('Block added ✅'); return;
   }
@@ -5616,7 +5657,7 @@ function sendFeedback(text, contact) {
 }
 
 /* Everything the app stores, for a COMPLETE backup/restore. */
-const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'gym', 'exercises', 'reminders', 'timelog', 'timeacts', 'events', 'docs', 'habitcfg', 'actcfg', 'deepcfg', 'gymcfg', 'corecfg', 'daycfg', 'gymgroups', 'navcfg', 'pomo', 'timebox', 'pomohist', 'health', 'goals', 'logsec', 'awards', 'freshSeen'];
+const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'pjnames', 'gapskip', 'cardratio', 'gym', 'exercises', 'reminders', 'timelog', 'timeacts', 'events', 'docs', 'habitcfg', 'actcfg', 'deepcfg', 'gymcfg', 'corecfg', 'daycfg', 'gymgroups', 'navcfg', 'pomo', 'timebox', 'pomohist', 'health', 'goals', 'logsec', 'awards', 'freshSeen'];
 /* Deleting everything is irreversible, so it is deliberately hard to do by accident.
    Four stages, in memory only — a reload, a crash or leaving Settings resets it to 0:
      0  the plain button
@@ -7380,6 +7421,69 @@ function renderAwards() {
   document.getElementById('s-awards').innerHTML = awardsHTML() + '<div style="height:14px"></div>';
 }
 
+/* ---------- Trophy case rendering ----------
+   The case used to be one grey pill per award, identical for every tier, so a 365-day streak
+   looked exactly like a 3-day one and 49 of the 60 awards were invisible entirely. A trophy
+   case with nothing to chase and no sense of rank is not a trophy case, it is a list.
+
+   Now each award is a medal ranked by how far up its family's ladder it sits, locked ones are
+   shown dimmed with the distance left, and the metals were contrast-checked as text against
+   all three themes (worst case 4.77:1 light, 6.01:1 navy, 7.43:1 black) rather than picked
+   for looking metallic. Rank is also written on every medal, so colour is never the only
+   thing telling two apart. */
+const AW_RANKS = [
+  { k: 'bronze',   label: 'Bronze' },
+  { k: 'silver',   label: 'Silver' },
+  { k: 'gold',     label: 'Gold' },
+  { k: 'platinum', label: 'Platinum' },
+  { k: 'diamond',  label: 'Diamond' },
+];
+/* Rank comes from position WITHIN the family, not an absolute tier index: Consistency has 11
+   tiers and Weeks has 6, so an absolute index would make the hardest weekly award a mere
+   silver while an easy streak tier outranked it. */
+function awRank(a) {
+  const f = AWARD_FAMILIES.find(x => x.grp === a.grp);
+  if (!f) return AW_RANKS[0];
+  const i = f.tiers.indexOf(a.tier);
+  const n = f.tiers.length - 1;
+  const pos = n <= 0 ? 1 : i / n;
+  return AW_RANKS[Math.min(AW_RANKS.length - 1, Math.floor(pos * AW_RANKS.length + 1e-9))];
+}
+let awFilter = 'all';   // all | earned
+
+function awMedal(a) {
+  const r = awRank(a);
+  const left = Math.max(0, a.tier - a.hi);
+  const pct = Math.max(0, Math.min(100, Math.round(a.hi / a.tier * 100)));
+  const num = a.grp === 'steps' ? (a.tier >= 1e6 ? (a.tier / 1e6) + 'M' : (a.tier / 1000) + 'k')
+            : a.grp === 'strength' ? a.tier + '%'
+            : a.tier.toLocaleString();
+  const unit = a.unit.replace(/^% /, '');
+  const inner = `
+    <span class="aw-disc"><span class="aw-ico">${a.ico}</span></span>
+    <span class="aw-n">${num}</span>
+    <span class="aw-u">${escapeHtml(unit)}</span>
+    <span class="aw-meta">${a.earned ? (a.on ? shortDate(a.on) : 'earned') : left.toLocaleString() + ' to go'}</span>`;
+  if (!a.earned) {
+    return `<div class="aw-medal locked" data-rank="${r.k}" role="img"
+      aria-label="Locked: ${escapeHtml(awardName(a))}, ${left.toLocaleString()} to go">
+      <span class="aw-lock" aria-hidden="true">🔒</span>${inner}
+      <span class="aw-mini"><i style="width:${pct}%"></i></span></div>`;
+  }
+  return `<button type="button" class="aw-medal" data-rank="${r.k}" data-aw-share="${a.id}">
+    <span class="aw-rank">${r.label}</span>${inner}</button>`;
+}
+
+function awRing(done, total) {
+  const R = 34, C = 2 * Math.PI * R;
+  const pct = total ? done / total : 0;
+  return `<svg class="aw-ring" width="84" height="84" viewBox="0 0 84 84" aria-hidden="true">
+    <circle cx="42" cy="42" r="${R}" class="aw-ring-bg"></circle>
+    <circle cx="42" cy="42" r="${R}" class="aw-ring-fg"
+      stroke-dasharray="${(C * pct).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 42 42)"></circle>
+  </svg>`;
+}
+
 function awardsHTML() {
   const list = awardList();
   /* Sample data is real entries in the real store, so every award family counts it. The
@@ -7393,9 +7497,10 @@ function awardsHTML() {
     // sampleBar first: the early return used to skip it entirely, so a sample-loaded store
     // with no entries would have shown an unlabelled case.
     return `${sampleBar}<div class="card"><h2 class="h2-icon">${hicon('star')}<span>Trophy case</span></h2>
-      <div class="empty">Log a day and your first award lands here.</div></div>`;
+      <div class="empty">Log a day and your first award lands here.<br><br>There are <b>${list.length}</b> to collect across <b>${AWARD_FAMILIES.length}</b> families, all worked out from your own log — so none of them can be faked, and none is ever taken away.</div></div>`;
   }
-  // Next up, one per family: the goal-gradient effect only works if you can SEE the gap.
+
+  // Closest to unlocking, one per family: the goal-gradient effect only works if you can SEE the gap.
   const next = [];
   AWARD_FAMILIES.forEach(f => {
     const t = list.filter(a => a.grp === f.grp && !a.earned).sort((a, b) => a.tier - b.tier)[0];
@@ -7403,33 +7508,57 @@ function awardsHTML() {
   });
   next.sort((a, b) => (b.hi / b.tier) - (a.hi / a.tier));
 
-  const byGrp = {};
-  earned.forEach(a => { (byGrp[a.grp] = byGrp[a.grp] || []).push(a); });
+  const tally = {};
+  AW_RANKS.forEach(r => tally[r.k] = 0);
+  earned.forEach(a => tally[awRank(a).k]++);
 
-  return `${sampleBar}<div class="card">
-    <h2 class="h2-icon">${hicon('star')}<span>Trophy case</span>
-      <span class="hint" style="margin-left:auto">${earned.length} of ${list.length}</span></h2>
-    ${AWARD_FAMILIES.filter(f => byGrp[f.grp]).map(f => `
-      <div class="aw-grp">
-        <div class="aw-grp-h">${f.ico} ${f.title}</div>
-        <div class="aw-list">${byGrp[f.grp].sort((a, b) => b.tier - a.tier).map(a => `
-          <button type="button" class="aw-badge" data-aw-share="${a.id}">
-            <span class="awb-t">${awardName(a)}</span>
-            <span class="awb-d">${a.on ? shortDate(a.on) : 'earned earlier'}</span>
-          </button>`).join('')}</div>
-      </div>`).join('')}
-    ${earned.length ? '<div class="hint aw-tip">Tap any award to make a share card.</div>' : ''}
+  const shown = awFilter === 'earned' ? earned : list;
+  const byGrp = {};
+  shown.forEach(a => { (byGrp[a.grp] = byGrp[a.grp] || []).push(a); });
+
+  return `${sampleBar}
+  <div class="card aw-hero">
+    <div class="aw-hero-top">
+      <div class="aw-ring-wrap">${awRing(earned.length, list.length)}
+        <span class="aw-ring-n">${earned.length}</span></div>
+      <div class="aw-hero-txt">
+        <div class="aw-hero-h">Trophy case</div>
+        <div class="aw-hero-s"><b>${earned.length}</b> of ${list.length} unlocked · ${AWARD_FAMILIES.length} families</div>
+        <div class="aw-tally">${AW_RANKS.map(r => `<span class="aw-t-chip" data-rank="${r.k}"><i></i>${tally[r.k]}</span>`).join('')}</div>
+      </div>
+    </div>
+    ${next.length ? `<div class="aw-closest">
+      <div class="aw-closest-h">Closest to unlocking</div>
+      ${next.slice(0, 3).map(a => { const pct = Math.max(2, Math.min(100, Math.round(a.hi / a.tier * 100)));
+        return `<div class="aw-next" data-rank="${awRank(a).k}">
+          <div class="aw-next-h"><span>${a.ico} ${escapeHtml(awardName(a))}</span>
+            <span class="aw-next-n">${Math.max(0, a.tier - a.hi).toLocaleString()} to go</span></div>
+          <div class="aw-bar"><span style="width:${pct}%"></span></div>
+        </div>`; }).join('')}
+    </div>` : `<div class="aw-closest"><div class="aw-allgot">Every award unlocked. There is nothing left to chase 🏆</div></div>`}
   </div>
-  ${next.length ? `<div class="card">
-    <h2 class="h2-icon">${hicon('target')}<span>Next up</span></h2>
-    ${next.slice(0, 6).map(a => { const pct = Math.max(2, Math.min(100, Math.round(a.hi / a.tier * 100)));
-      const left = Math.max(0, a.tier - a.hi);
-      return `<div class="aw-next">
-        <div class="aw-next-h"><span>${a.ico} ${awardName(a)}</span>
-          <span class="aw-next-n">${left.toLocaleString()} to go</span></div>
-        <div class="aw-bar"><span style="width:${pct}%"></span></div>
-      </div>`; }).join('')}
-  </div>` : ''}`;
+
+  <div class="card" style="padding:12px">
+    <div class="seg-row">
+      <button class="seg-btn ${awFilter === 'all' ? 'on' : ''}" data-aw-filter="all">All ${list.length}</button>
+      <button class="seg-btn ${awFilter === 'earned' ? 'on' : ''}" data-aw-filter="earned">Unlocked ${earned.length}</button>
+    </div>
+  </div>
+
+  ${AWARD_FAMILIES.filter(f => byGrp[f.grp] && byGrp[f.grp].length).map(f => {
+    const all = list.filter(a => a.grp === f.grp);
+    const got = all.filter(a => a.earned).length;
+    return `<div class="card aw-fam">
+      <div class="aw-fam-h">
+        <span class="aw-fam-ico">${f.ico}</span>
+        <span class="aw-fam-t">${escapeHtml(f.title)}</span>
+        <span class="aw-fam-c">${got}/${all.length}</span>
+      </div>
+      <div class="aw-fam-bar"><i style="width:${Math.round(got / all.length * 100)}%"></i></div>
+      <div class="aw-grid">${byGrp[f.grp].sort((a, b) => a.tier - b.tier).map(awMedal).join('')}</div>
+    </div>`; }).join('')}
+
+  ${earned.length ? '<div class="hint aw-tip">Tap any unlocked medal to make a share card.</div>' : ''}`;
 }
 
 /* ============================================================
@@ -7453,7 +7582,12 @@ function bodyTop(H) { return (H - CARD_BODY) / 2; }
 const CARD_INK = '#f2f5ff', CARD_DIM = '#8f9bbd', CARD_BG = '#0d1220', CARD_BG2 = '#141b2e';
 const CARD_ACCENT = '#6d8cff', CARD_WARM = '#fbbf24', CARD_GOOD = '#4ad6c0';
 
-let cardState = { kind: 'streak', ratio: '4:5', arg: null, blob: null, busy: false, hint: '', sending: false };
+/* Story (9:16) is the default: it is the shape Instagram, WhatsApp and Snapchat stories
+   actually use full-screen, which is where these get shared. A 4:5 post gets letterboxed
+   there. Remembered per device once changed — picking a shape twice for the same preference
+   is the kind of small friction that stops people sharing at all. */
+let cardState = { kind: 'streak', ratio: safeParse(localStorage.getItem('dp.cardratio'), null) || '9:16',
+  arg: null, blob: null, busy: false, hint: '', sending: false };
 
 function cardFont(px, weight) { return `${weight || 400} ${px}px "DM Sans", "Twemoji Mozilla", system-ui, sans-serif`; }
 
@@ -7778,7 +7912,7 @@ function drawAward(g, H, id) {
 
 async function buildCardBlob(kind, ratio, arg) {
   await cardFontsReady();
-  const H = CARD_RATIOS[ratio] || CARD_RATIOS['4:5'];
+  const H = CARD_RATIOS[ratio] || CARD_RATIOS['9:16'];
   const cv = document.createElement('canvas');
   cv.width = CARD_W; cv.height = H;
   const g = cv.getContext('2d');
@@ -7977,7 +8111,7 @@ document.addEventListener('click', async (ev) => {
   if (kb) { cardState.kind = kb.dataset.cardKind; shareSheetRender(); cardPreview(); return; }
 
   const rb = t.closest('[data-card-ratio]');
-  if (rb) { cardState.ratio = rb.dataset.cardRatio; shareSheetRender(); cardPreview(); return; }
+  if (rb) { cardState.ratio = rb.dataset.cardRatio; localStorage.setItem('dp.cardratio', JSON.stringify(cardState.ratio)); shareSheetRender(); cardPreview(); return; }
 
   if (t.id === 'ss-send') {
     // Re-entrancy guard: deliverCard awaits, and a second tap during that await fired a
@@ -8531,7 +8665,6 @@ function pjRenderDetail(el) {
   const idle = pjDaysIdle(p), dd = pjDaysToDue(p);
   const run = runningSeg();
   const running = run && run.pid === p.id;
-  const acts = allActs();
   const blocks = pjBlocks(p.id).slice().sort((a, b) => b.start - a.start).slice(0, 6);
   document.getElementById('screen-sub').textContent = h.label;
 
@@ -8556,13 +8689,11 @@ function pjRenderDetail(el) {
           <div class="pj-time-cell">${sparkline(weeks, 'mood', 96, 30)}<div class="pj-hero-l">${PJ_SPARK_WEEKS} weeks</div></div>
         </div>`
         : `<div class="pj-noplan">No time tagged to this project yet. Start the timer below, or tap any block on the Time screen and assign it here.</div>`}
-      <div class="pj-row2">
-        <div class="field"><label>Timer activity</label>
-          <select data-pj-field="act"><option value="">— pick one —</option>
-            ${acts.map(a => `<option value="${a.id}"${p.act === a.id ? ' selected' : ''}>${a.emoji || ''} ${escapeHtml(a.name)}</option>`).join('')}</select></div>
-        <div class="field"><label>&nbsp;</label>
-          <button class="btn ${running ? 'pj-stop' : 'btn-primary'}" id="pj-timer" ${p.act ? '' : 'disabled'} style="width:100%">${running ? '⏹ Stop timing' : '▶ Start timing'}</button></div>
-      </div>
+      ${/* No activity picker: time on a project is logged AS the project, not under a
+             borrowed tag. It appears on the timeline, in the legend and in the breakdown as
+             🗂️ <the project name> in the project's own colour. */''}
+      <button class="btn ${running ? 'pj-stop' : 'btn-primary'}" id="pj-timer" style="width:100%">${running ? '⏹ Stop timing' : '▶ Start timing this project'}</button>
+      <div class="hint" style="margin-top:8px">Logs to your 24-hour timeline as <b>🗂️ ${escapeHtml(p.name)}</b>. Tracked something under a normal activity instead? Tap that block on the Time screen and assign it here.</div>
       ${blocks.length ? `<div class="pj-blocks">${blocks.map(s => `<div class="pj-block">
           <span>${actById(s.act).emoji || ''} ${escapeHtml(s.t || actById(s.act).name)}</span>
           <span class="pj-block-d">${shortDate(todayStr(new Date(s.start)))} · ${s.end == null ? 'running' : fmtDur(s.end - s.start, true)}</span>
@@ -8734,10 +8865,9 @@ document.addEventListener('click', (ev) => {
 
   if (t.id === 'pj-timer') {
     const p = pjById(pjOpen);
-    if (!p.act) { toast('Pick a timer activity first', true); return; }
     const run = runningSeg();
-    if (run && run.pid === p.id) { startAct(run.act, p.id); }      // same project+act = stop
-    else startAct(p.act, p.id);
+    if (run && run.pid === p.id) startAct(run.act, p.id);   // same project = stop
+    else startAct(PJ_ACT + p.id, p.id);
     renderProjects(); return;
   }
   if (t.id === 'pj-del') {
@@ -8749,6 +8879,13 @@ document.addEventListener('click', (ev) => {
     const log = DB.timelog(); let touched = false;
     log.forEach(s => { if (s.pid === pjOpen) { delete s.pid; s.upd = Date.now(); touched = true; } });
     if (touched) DB.saveTimelog(log);
+    /* Blocks logged AS this project keep act 'pj:<id>'. Remember the name and colour so they
+       do not degrade into a raw id string on the timeline for the rest of time. */
+    if (log.some(s => s.act === PJ_ACT + pjOpen)) {
+      const names = safeParse(localStorage.getItem('dp.pjnames'), {});
+      names[pjOpen] = { name: p.name, color: p.color };
+      localStorage.setItem('dp.pjnames', JSON.stringify(names));
+    }
     pjOpen = null; renderProjects(); toast('Project deleted');
     return;
   }
@@ -8768,6 +8905,268 @@ document.addEventListener('change', (ev) => {
      only the structural fields redraw. The header inputs already show what was typed. */
   if (['status', 'prio', 'due', 'act'].includes(k)) renderProjects();
   else { const st = document.getElementById('screen-sub'); if (st) st.textContent = pjHealth(pjById(pjOpen)).label; }
+});
+
+
+/* ============================================================
+   GAP FILLER — "you didn't track 09:00–11:15; on weekdays that's usually Work. Was it?"
+   ------------------------------------------------------------
+   Forgetting to start the timer is the biggest hole in any time tracker: the hours are simply
+   gone. This finds the untracked stretches of a past day and, where your OWN history actually
+   supports a guess, names the likeliest activity and asks. It never fills anything in itself.
+
+   The honesty rules — they matter more here than anywhere else in the app, because a wrong
+   guess becomes permanent data:
+
+   ① A guess is only named when it is genuinely supported: the same clock window on at least
+      GAP_MIN_DAYS other days, with one activity holding at least GAP_MIN_SHARE of the tracked
+      minutes there. Below that the row still appears but says there is no pattern and offers
+      the picker instead of a guess.
+   ② The support is always shown — "6 of your last 9 tracked weekdays" — so you can judge the
+      guess rather than trust it. No invented confidence percentages.
+   ③ Weekdays and weekends are tallied separately, because sleep and work are exactly what
+      differs. It falls back to all days only when a day-type has too few samples, and says
+      which basis it used.
+   ④ Nothing is auto-accepted, and "leave blank" is a first-class answer that is remembered.
+   ⑤ A gap is SPLIT wherever the likely activity changes, so you are asked about 09:00–12:00
+      and 13:00–17:00 separately. Asking "were you working for 17½ hours?" — which is what a
+      single whole-gap guess produced — is worse than not asking.
+   ============================================================ */
+
+const GAP_MIN_MS = 30 * 60000;      // shorter stretches are normal life, not missing data
+const GAP_SLOT_MS = 30 * 60000;     // resolution the day is modelled at (48 slots)
+const GAP_SLOTS = 48;
+const GAP_LOOKBACK = 90;            // days of history to learn from
+const GAP_MIN_DAYS = 3;             // distinct supporting days before naming an activity
+const GAP_MIN_SHARE = 0.4;          // the leader must hold this share of tracked minutes
+const GAP_MAX_ROWS = 8;             // a wall of rows is not a prompt, it is noise
+let gapOpen = null;                 // start-ms (as a string) of the row whose picker is open
+
+function gapSkips() { return safeParse(localStorage.getItem('dp.gapskip'), {}); }
+function gapSkip(dateStr, a) {
+  const m = gapSkips(); m[dateStr + '|' + a] = 1;
+  localStorage.setItem('dp.gapskip', JSON.stringify(m));
+}
+function gapSkipped(dateStr, a) { return !!gapSkips()[dateStr + '|' + a]; }
+function gapIsWeekend(ds) { const d = new Date(ds + 'T00:00:00').getDay(); return d === 0 || d === 6; }
+/* A gap that runs to the end of the day ends at midnight, and fmtClock renders that as
+   "00:00" — which reads as the START of the day. */
+function gapClock(ms, dayStart) { return ms - dayStart >= 86400000 ? '24:00' : fmtClock(ms); }
+
+/* Untracked stretches of a day, as absolute ms ranges. Never anything in the future:
+   "you didn't track 20:00–24:00" at lunchtime is not missing data. */
+function gapsRaw(dateStr) {
+  const d0 = new Date(dateStr + 'T00:00:00').getTime();
+  const cap = Math.min(d0 + 86400000, Date.now());
+  if (cap <= d0) return [];
+  const out = []; let cur = d0;
+  segsForDay(dateStr).slice().sort((x, y) => x.a - y.a).forEach(({ a, b }) => {
+    if (a > cur) out.push({ a: cur, b: Math.min(a, cap) });
+    cur = Math.max(cur, b);
+  });
+  if (cur < cap) out.push({ a: cur, b: cap });
+  return out.filter(g => g.b - g.a >= GAP_MIN_MS);
+}
+
+/* ONE pass over the log builds a per-half-hour picture of the day, for matching-day-type and
+   for all days at once. Predicting each slot with its own scan of 90 days would re-walk the
+   whole log ~35 times for a long gap, on every render of the Time screen. */
+function gapModel(dateStr) {
+  const blank = () => ({
+    mins: Array.from({ length: GAP_SLOTS }, () => ({})),
+    days: Array.from({ length: GAP_SLOTS }, () => ({})),
+    sample: Array.from({ length: GAP_SLOTS }, () => ({})),
+  });
+  const same = blank(), all = blank();
+  const wantWeekend = gapIsWeekend(dateStr);
+  const log = DB.timelog().filter(s => s.end != null);   // a running block has no settled span
+  for (let i = 1; i <= GAP_LOOKBACK; i++) {
+    const ds = addDays(dateStr, -i);
+    const b0 = new Date(ds + 'T00:00:00').getTime(), b1 = b0 + 86400000;
+    const targets = gapIsWeekend(ds) === wantWeekend ? [all, same] : [all];
+    log.forEach(s => {
+      const a = Math.max(s.start, b0), b = Math.min(s.end, b1);
+      if (b <= a) return;
+      const k0 = Math.floor((a - b0) / GAP_SLOT_MS), k1 = Math.ceil((b - b0) / GAP_SLOT_MS);
+      for (let k = k0; k < k1 && k < GAP_SLOTS; k++) {
+        const ka = b0 + k * GAP_SLOT_MS;
+        const ov = Math.min(b, ka + GAP_SLOT_MS) - Math.max(a, ka);
+        if (ov <= 0) continue;
+        targets.forEach(m => {
+          m.mins[k][s.act] = (m.mins[k][s.act] || 0) + ov;
+          (m.days[k][s.act] = m.days[k][s.act] || {})[ds] = 1;
+          m.sample[k][ds] = 1;
+        });
+      }
+    });
+  }
+  return { same, all, wantWeekend };
+}
+
+/* Aggregate slots [k0,k1) of one tally and name a winner, or decline to. */
+function gapFromTally(t, k0, k1) {
+  const mins = {}, days = {}, sample = {};
+  for (let k = k0; k < k1 && k < GAP_SLOTS; k++) {
+    Object.keys(t.mins[k]).forEach(a => { mins[a] = (mins[a] || 0) + t.mins[k][a]; });
+    Object.keys(t.days[k]).forEach(a => { days[a] = days[a] || {}; Object.assign(days[a], t.days[k][a]); });
+    Object.assign(sample, t.sample[k]);
+  }
+  const total = Object.values(mins).reduce((x, y) => x + y, 0);
+  const sampleDays = Object.keys(sample).length;
+  if (!total) return { act: null, sampleDays: 0 };
+  const best = Object.keys(mins).sort((x, y) => mins[y] - mins[x])[0];
+  const nDays = Object.keys(days[best] || {}).length;
+  const share = mins[best] / total;
+  if (nDays < GAP_MIN_DAYS || share < GAP_MIN_SHARE) return { act: null, sampleDays };
+  return { act: best, share, days: nDays, sampleDays };
+}
+
+/* Same day-type first — pooling a Tuesday with a Sunday is how you end up suggesting
+   "Work" for a Saturday lie-in. Falls back to all days only when samples are too thin. */
+function gapPredictSlots(model, k0, k1) {
+  const s = gapFromTally(model.same, k0, k1);
+  if (s.act || s.sampleDays >= GAP_MIN_DAYS)
+    return Object.assign(s, { basis: model.wantWeekend ? 'weekend days' : 'weekdays' });
+  const a = gapFromTally(model.all, k0, k1);
+  return Object.assign(a, { basis: 'days' });
+}
+
+/* How many distinct days in the lookback window have any tracked time? Below GAP_MIN_DAYS
+   there is nothing to learn from, and the card would otherwise appear on every past day of a
+   brand-new install saying "00:00–24:00, what were you doing?" — which is not missing data,
+   it is an app that has not been used yet. */
+function gapHistoryDays(dateStr) {
+  const log = DB.timelog().filter(s => s.end != null);
+  if (!log.length) return 0;
+  const days = {};
+  for (let i = 1; i <= GAP_LOOKBACK; i++) {
+    const ds = addDays(dateStr, -i);
+    const b0 = new Date(ds + 'T00:00:00').getTime(), b1 = b0 + 86400000;
+    if (log.some(s => s.end > b0 && s.start < b1)) days[ds] = 1;
+  }
+  return Object.keys(days).length;
+}
+
+/* Rows to ask about: each raw gap split wherever the likely activity changes. */
+function gapSegments(dateStr) {
+  const d0 = new Date(dateStr + 'T00:00:00').getTime();
+  const raw = gapsRaw(dateStr);
+  if (!raw.length) return [];
+  if (gapHistoryDays(dateStr) < GAP_MIN_DAYS) return [];
+  /* A day with nothing tracked at all is one 24-hour "gap". Asking an open-ended "what were
+     you doing?" about a whole unused day is useless, so on those days only windows where
+     history actually names something are offered — the guesses, and silence elsewhere. */
+  const dayIsEmpty = segsForDay(dateStr).length === 0;
+  const model = gapModel(dateStr);
+  const rows = [];
+  raw.forEach(g => {
+    const k0 = Math.floor((g.a - d0) / GAP_SLOT_MS);
+    const kN = Math.ceil((g.b - d0) / GAP_SLOT_MS);
+    const mine = [];
+    let run = null;
+    for (let k = k0; k < kN; k++) {
+      const act = gapPredictSlots(model, k, k + 1).act;
+      if (run && run.act === act) run.k1 = k + 1;
+      else { if (run) mine.push(run); run = { k0: k, k1: k + 1, act }; }
+    }
+    if (run) mine.push(run);
+    /* Clamp back inside THIS gap — slots are half-open half-hours and the gap edges rarely
+       land on one, so without this a row can claim tracked time either side. Clamping `rows`
+       (everything accumulated so far) instead of `mine` re-clamped the first gap's rows to
+       the second gap's bounds, inverting them so they were silently dropped: with two gaps in
+       a day, only the last one was ever offered. */
+    mine.forEach(r => {
+      r.a = Math.max(g.a, d0 + r.k0 * GAP_SLOT_MS);
+      r.b = Math.min(g.b, d0 + r.k1 * GAP_SLOT_MS);
+    });
+    mine.forEach(r => rows.push(r));
+  });
+  return rows
+    .filter(r => r.b - r.a >= GAP_MIN_MS && !gapSkipped(dateStr, r.a))
+    .filter(r => !dayIsEmpty || r.act)
+    .map(r => Object.assign(r, { pred: gapPredictSlots(model, r.k0, r.k1) }))
+    .slice(0, GAP_MAX_ROWS);
+}
+
+/* Write the confirmed block. The boundaries come from the user's own tracked blocks and a
+   half-hour grid, and the user has confirmed the activity — so this is a recollection, not an
+   estimate, and it is stored like any other manual entry. */
+function gapFill(dateStr, a, b, actId) {
+  const log = DB.timelog();
+  let id = 'ts' + a, n = 0;
+  while (log.some(s => s.id === id)) id = 'ts' + a + '-' + (++n);
+  log.push({ id, act: actId, start: a, end: b, upd: Date.now() });
+  DB.saveTimelog(log);
+  gapOpen = null;
+  renderTime();
+  buzz(12);
+  toast(`Logged ${fmtDur(b - a, true)} of ${actById(actId).name}`);
+}
+
+function gapCardHTML(dateStr) {
+  const rows = gapSegments(dateStr);
+  if (!rows.length) return '';
+  const d0 = new Date(dateStr + 'T00:00:00').getTime();
+  const untracked = gapsRaw(dateStr).reduce((x, g) => x + (g.b - g.a), 0);
+  const acts = allActs();
+
+  const html = rows.map(r => {
+    const when = `${gapClock(r.a, d0)}–${gapClock(r.b, d0)}`;
+    const len = fmtDur(r.b - r.a, true);
+    const isOpen = gapOpen === String(r.a);
+    const picker = `<div class="gap-pick">${acts.map(x =>
+      `<button class="gap-act" data-gap-set="${r.a}:${r.b}:${x.id}">${x.emoji || ''} ${escapeHtml(x.name)}</button>`).join('')}</div>`;
+    const head = `<div class="gap-when"><b>${when}</b> <span class="gap-len">${len}</span></div>`;
+    const p = r.pred;
+
+    if (p.act) {
+      const a2 = actById(p.act);
+      return `<div class="gap-row">${head}
+        ${/* "Was this X?" not "Were you X?" — activity names are nouns ("Sleep", "Work",
+             "Reading"), so "Were you Sleep?" is ungrammatical for most of them. */''}
+        <div class="gap-q">Was this ${a2.emoji ? a2.emoji + ' ' : ''}<b>${escapeHtml(a2.name)}</b>?</div>
+        <div class="gap-why">You logged it in this window on <b>${p.days}</b> of your last ${p.sampleDays} tracked ${p.basis}.</div>
+        <div class="gap-btns">
+          <button class="btn btn-primary btn-sm" data-gap-set="${r.a}:${r.b}:${p.act}">Yes, log it</button>
+          <button class="btn btn-ghost btn-sm" data-gap-other="${r.a}">${isOpen ? '✕ Close' : 'Something else'}</button>
+          <button class="gap-skip" data-gap-skip="${r.a}">Leave blank</button>
+        </div>${isOpen ? picker : ''}</div>`;
+    }
+    return `<div class="gap-row">${head}
+      <div class="gap-q">What were you doing?</div>
+      <div class="gap-why">${p.sampleDays
+        ? `Nothing you do regularly at this time — ${p.sampleDays} tracked ${p.basis} to compare with, and no clear favourite.`
+        : 'No history for this time of day yet, so there is nothing to guess from.'}</div>
+      <div class="gap-btns">
+        <button class="btn btn-ghost btn-sm" data-gap-other="${r.a}">${isOpen ? '✕ Close' : 'Pick an activity'}</button>
+        <button class="gap-skip" data-gap-skip="${r.a}">Leave blank</button>
+      </div>${isOpen ? picker : ''}</div>`;
+  }).join('');
+
+  /* The header total is ALL untracked time; the rows are only what can be asked about, which
+     is less once windows are skipped, capped, or have no pattern on an empty day. Stating the
+     big number next to two short rows looks like a bug, so the difference is spelled out. */
+  const offered = rows.reduce((x, r) => x + (r.b - r.a), 0);
+  const rest = untracked - offered;
+  return `<div class="card gap-card">
+    <h2>🧩 Untracked time <span class="hint">${fmtDur(untracked, true)} on ${shortDate(dateStr)}</span></h2>
+    <div class="hint" style="margin-bottom:10px">Nothing is filled in unless you say so. Suggestions come from what <b>you</b> logged at the same time of day before — never from anyone else, and never from an average.${
+      rest >= GAP_MIN_MS ? ` Asking about ${fmtDur(offered, true)} of it below; the other ${fmtDur(rest, true)} has no pattern to go on${rows.length >= GAP_MAX_ROWS ? ' or is past the limit for one day' : ''}.` : ''}</div>
+    ${html}</div>`;
+}
+
+document.addEventListener('click', (ev) => {
+  const af = ev.target.closest('[data-aw-filter]');
+  if (af) { awFilter = af.dataset.awFilter; renderAwards(); window.scrollTo(0, 0); return; }
+});
+
+document.addEventListener('click', (ev) => {
+  const set = ev.target.closest('[data-gap-set]');
+  if (set) { const [a, b, actId] = set.dataset.gapSet.split(':'); gapFill(ttDate, +a, +b, actId); return; }
+  const other = ev.target.closest('[data-gap-other]');
+  if (other) { gapOpen = gapOpen === other.dataset.gapOther ? null : other.dataset.gapOther; renderTime(); return; }
+  const sk = ev.target.closest('[data-gap-skip]');
+  if (sk) { gapSkip(ttDate, +sk.dataset.gapSkip); gapOpen = null; renderTime(); toast('Left blank'); return; }
 });
 
 

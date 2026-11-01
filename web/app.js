@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v252';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v253';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -148,6 +148,7 @@ const COLORS = [
 ];
 const colorHex = id => { const c = COLORS.find(c => c.id === id); return c ? c.hex : ''; };
 let openColorId = null; // which task/note's color swatches are showing
+let openAttachId = null; // which note's Photo / Gallery / Voice buttons are showing
 
 /* A reusable swatch strip (shown under an item when its 🎨 is tapped). */
 function swatchStrip(id) {
@@ -364,10 +365,13 @@ async function dictateInto(sel, btn) {
     }
   }
   const startText = ta.value ? ta.value.replace(/\s+$/, '') + ' ' : '';
+  const stale = dictStaleCheck(ta);
   _userStopped = false; _recogOn = true; _recogBtn = btn; _natSR = false; btn.classList.add('rec');
   _recog = new SR(); _recog.lang = DICT_LANG; _recog.continuous = true; _recog.interimResults = true;
   const liveTa = () => document.querySelector(sel) || ta;   // survive re-renders mid-dictation
+  const recog = _recog;
   _recog.onresult = (ev) => {   // rebuild from start each event so interim words show live, finals stick
+    if (stale()) { try { recog.abort(); } catch (e) {} return; }
     let all = ''; for (let i = 0; i < ev.results.length; i++) all += ev.results[i][0].transcript + (ev.results[i].isFinal ? ' ' : '');
     const el = liveTa(); el.value = startText + all; el.dispatchEvent(new Event('input', { bubbles: true }));
   };
@@ -376,6 +380,13 @@ async function dictateInto(sel, btn) {
   try { _recog.start(); toast('🎙️ Listening — tap 🎤 to stop'); }
   catch (e) { _recogOn = false; btn.classList.remove('rec'); _recog = null; }
 }
+/* Dictating into the Log belongs to the day it started on. liveTa() re-finds the field after a
+   re-render, so after a switch to another day it found THAT day's journal and replaced it with
+   this day's words. Returns a test the result handlers run first. */
+function dictStaleCheck(ta) {
+  const day = ta && ta.closest && ta.closest('#s-today') ? logDate : null;
+  return () => day != null && logDate !== day;
+}
 // Native speech-to-text via @capacitor-community/speech-recognition (added in a rebuild).
 async function dictateNative(sp, ta, btn, sel) {
   try {
@@ -383,6 +394,7 @@ async function dictateNative(sp, ta, btn, sel) {
     if (sp.requestPermissions) { try { await sp.requestPermissions(); } catch (_) {} }
     else if (sp.requestPermission) { try { await sp.requestPermission(); } catch (_) {} }
     const startText = ta.value ? ta.value.replace(/\s+$/, '') + ' ' : '';
+    const stale = dictStaleCheck(ta);
     _userStopped = false; _recogOn = true; _recogBtn = btn; _natSR = true; btn.classList.add('rec');
     if (sp.removeAllListeners) { try { await sp.removeAllListeners(); } catch (_) {} }
     // Re-query by selector on every partial — a re-render mid-dictation detaches the
@@ -390,6 +402,7 @@ async function dictateNative(sp, ta, btn, sel) {
     const liveTa = () => (sel && document.querySelector(sel)) || ta;
     if (sp.addListener) sp.addListener('partialResults', (d) => {
       const m = d && d.matches && d.matches[0];
+      if (stale()) { try { sp.stop && sp.stop(); } catch (_) {} return; }
       if (m) { const el = liveTa(); el.value = startText + m; el.dispatchEvent(new Event('input', { bubbles: true })); }
     });
     await sp.start({ language: DICT_LANG, partialResults: true, popup: false });
@@ -603,7 +616,8 @@ async function resyncAll() {
   const e = DB.entries(); const dates = Object.keys(e).sort();
   let ok = 0;
   for (const d of dates) { if (await syncEntry(d, e[d])) ok++; }
-  syncReminders(); syncNotes(); syncTimelog(); pushState(true);
+  // every tab the Sheet has: Calendar events and Write articles were left out of "Push all"
+  syncReminders(); syncNotes(); syncTimelog(); syncEvents(); syncDocs(); pushState(true);
   toast(`Pushed ${ok} day(s) to your Sheet`);
 }
 
@@ -729,6 +743,7 @@ function remoteSectionOk(store, value) {
 }
 
 function applyRemoteState(remote) {
+  flushAutosave();   // merge what was just typed, rather than re-render it away
   if (!remote || !remote.touched) return;            // nothing in the cloud yet
   const localTouched = +(localStorage.getItem('dp.touched') || 0);
   const remoteNewer = remote.touched > localTouched; // the other device changed more recently
@@ -880,6 +895,7 @@ function trackedSleepHours(date) {
 }
 function fmtH(v) { return v == null ? '' : Math.floor(v) + 'h ' + Math.round((v - Math.floor(v)) * 60) + 'm'; }
 function loadDraft() {
+  flushAutosave();
   const existing = DB.entry(logDate);
   draft = existing ? JSON.parse(JSON.stringify(existing)) : { habits: {} };
   if (!draft.habits) draft.habits = {};
@@ -961,9 +977,12 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w22',
+  v: 'w23',
   items: [
-    '📖 <b>Look back at a day</b> — tapping a day in History now opens a page that shows the whole day: how it felt, your journal, photos and voice notes, your checklist, where the time went, workouts, money and notes. The <b>Edit</b> button takes you to the Log for that day, and Back brings you here again.',
+    '🛟 <b>Nothing you type gets lost</b> — the last moment of typing could vanish if the Log redrew itself, a sync landed or the app was closed straight after; and a Log left open overnight kept saving the morning to yesterday. Both are fixed, along with voice typing that kept going after you switched day, and a mood word that could cut text out of a longer #tag.',
+    '🖼️ <b>Photos in Write</b> — add photos to an article with <b>Camera</b> or <b>Photo</b> under the toolbar. Tap one to see it full-screen.',
+    '📎 <b>Photos on any note</b> — tap a note\'s camera to add a photo or a voice note to a note you already have.',
+    '📖 <b>Look back at a day</b> — tapping a past day (in History, the Calendar, Stats, Search or On this day) now opens a page that shows the whole day: how it felt, your journal, photos and voice notes, your checklist, where the time went, workouts, money and notes. Only the <b>Edit</b> button takes you to the Log, and Back brings you here again.',
     '💾 <b>Settings ▸ Storage</b> — see how much space Daylog takes on your phone, and what takes it. New photos now take less than half the space they did, and voice notes are smaller too. If you added photos before this update, <b>Shrink older photos</b> there frees more than half their space.',
     '📷 <b>Photos &amp; voice notes</b> — the Log has a new <b>Photos &amp; voice</b> card, under Reflection. Take a photo, add some from your gallery, or record a voice note while the day is still fresh, and tap any photo to see it full-screen, caption it or share it. On the Notes screen, <b>Photo</b> and <b>Voice</b> each save a new note. Everything stays on your phone. Photos are shrunk to a few hundred KB, still sharp full-screen, and their location data is removed. They go into your backup file, so a new phone gets them back. They are not sent to the Google Sheet. <b>On this day</b> now shows the photos you took a week, a month or a year ago; <b>History ▸ Photos</b> shows them all by month; and there is a <b>month-in-photos</b> share card.',
     '💌 <b>Tell a friend</b> — Settings ▸ Support. Send an invite card or a link on WhatsApp. Daylog has no marketing budget, so people mostly find it this way. Story-shaped share cards now carry a small QR code to the Play Store too.',
@@ -1113,9 +1132,13 @@ document.addEventListener('click', (ev) => {
   if (ev.target && ev.target.id === 'otd-hide') { ev.preventDefault();
     setLogSecHidden('onthisday', true); toast('Hidden — Customize ▸ Log screen sections to bring it back'); renderToday(); return; }
   const tb = ev.target.closest && ev.target.closest('[data-throwback]');
-  if (tb && !ev.target.closest('[data-mview]')) { logDate = tb.dataset.throwback; loadDraft(); renderToday(); toast('Opened ' + prettyDate(logDate)); }
+  if (tb && !ev.target.closest('[data-mview]')) dayOpen(tb.dataset.throwback);
 });
 
+/* "#calm" is in the text as a tag of its own, not as the start of "#calmness" */
+function hasTag(text, tag) {
+  return new RegExp('(^|[^\\p{L}\\p{N}_#-])' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_-])', 'iu').test(String(text || ''));
+}
 /* ---------- Mood Meter (How We Feel / RULER's model) ----------
    Their insight: people can't name what they feel, so don't ask them to invent a word —
    GIVE them one. Pleasantness x energy is exactly the mood/energy pair we already store,
@@ -1164,7 +1187,7 @@ function moodMeterHTML() {
     // as --good-ink / --bad-ink). Do not put q.c back on text.
     head = `<b class="mmq-${key}">${q.label}</b> · mood ${m}, energy ${en}`;
     const jl = (draft.journal || '').toLowerCase();
-    words = `<div class="mm-words">${q.words.map(w => { const sel = jl.includes('#' + w.toLowerCase());
+    words = `<div class="mm-words">${q.words.map(w => { const sel = hasTag(jl, '#' + w.toLowerCase());
       return `<button type="button" class="mm-word ${sel ? 'on' : ''}" data-mmword="${w}"
         style="${sel ? `background:${q.c};border-color:${q.c};color:#fff` : `border-color:${q.c}66`}">${w}</button>`; }).join('')}</div>
       <div class="hint mm-hint">Tap a word to tag today's entry — tap again to remove</div>`;
@@ -1201,9 +1224,10 @@ document.addEventListener('click', (ev) => {
     const tag = '#' + wd.dataset.mmword.toLowerCase();
     const ta = document.querySelector('[data-txt=journal]');
     const cur = (draft.journal || '');
-    if (cur.toLowerCase().includes(tag)) {
-      // toggle OFF: remove the tag (and the space before it) wherever it sits
-      const re = new RegExp('\\s*' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig');
+    if (hasTag(cur, tag)) {
+      // toggle OFF: remove the tag (and the space before it) wherever it sits — the whole tag
+      // only: tagging "Content" must not cut "#content" out of "#contentcreation"
+      const re = new RegExp('\\s*' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_-])', 'igu');
       draft.journal = cur.replace(re, '').replace(/^\s+/, '');
       toast('Removed ' + tag);
     } else {
@@ -1452,8 +1476,7 @@ document.addEventListener('click', (ev) => {
   const p = ev.target.closest && ev.target.closest('[data-yp]');
   if (p) { const d = p.dataset.yp;
     if (!DB.entry(d)) { toast('Nothing logged on ' + prettyDate(d)); return; }
-    // NOTE: navigateTo('today') force-resets logDate to today — use show() for deep links.
-    logDate = d; loadDraft(); show('today'); buzz(12); toast('Opened ' + prettyDate(d)); }
+    buzz(12); dayOpen(d); }
 });
 
 /* One habit chip. Boolean habits: tap cycles done → skip → clear. Goal habits: the chip
@@ -1653,11 +1676,26 @@ function refreshHabitChip(key) {
   el.replaceWith(tmp.firstElementChild);
 }
 
+/* The Log left open overnight kept yesterday as "Today": the header, the date picker's max and
+   every tap still pointed at it, so the morning's mood and habits were saved to yesterday.
+   On coming back on a new day (and once a minute while open) it moves to the new today —
+   unless a past day was opened on purpose, or something is being typed. */
+let _logTodayAt = null;   // the date the Log showed as "Today" when last drawn
+function logRollover() {
+  if (!_logTodayAt || _logTodayAt === todayStr() || logDate !== _logTodayAt) return;
+  const sc = document.getElementById('s-today'), ae = document.activeElement;
+  if (ae && sc && sc.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+  flushAutosave();
+  logDate = todayStr();
+  if (sc && sc.classList.contains('on')) openToday(); else _logTodayAt = null;
+}
+setInterval(logRollover, 60000);
 function renderToday() {
   // The recording bar belongs to the day it started on; switching day would hide its Save
   // button while the mic kept running.
   if (_rec && _rec.ctx === 'log' && _rec.day !== logDate) voiceStop(false);
   const isToday = logDate === todayStr();
+  _logTodayAt = isToday ? logDate : null;
   document.getElementById('screen-title').textContent = isToday ? 'Today' : prettyDate(logDate);
   document.getElementById('screen-sub').textContent = isToday ? prettyDate(logDate) + ' · Daylog' : 'Editing past entry';
 
@@ -1732,7 +1770,7 @@ function renderToday() {
     </div>`,
     workout: () => `<div class="card">
       <h2 class="h2-icon">${hicon('dumbbell')}<span>Workout</span> <span class="hint">${(() => { const wd = (DB.entry(logDate) || {}).workoutsDone; return wd ? wd + ' exercise' + (wd > 1 ? 's' : '') + ' logged' : 'not logged yet'; })()}</span></h2>
-      <button class="btn btn-primary btn-sm" id="log-open-gym">Log / edit today's workout →</button>
+      <button class="btn btn-primary btn-sm" id="log-open-gym">Log / edit ${logDate === todayStr() ? "today's" : "this day's"} workout →</button>
     </div>`,
     health: () => (logDate === todayStr() ? healthCardHTML() : ''),
     reflection: () => ((reflect || journalHtml) ? `<div class="card">
@@ -1828,7 +1866,7 @@ document.addEventListener('input', (ev) => {
   const t = ev.target.closest('[data-txt]'); if (t) { draft[t.dataset.txt] = t.value; autosaveDraft(); return; }
 });
 /* Auto-save the Log draft as you go (debounced) — no need to hit Save. */
-let _autosaveTimer;
+let _autosaveTimer, _pendingSave = null;
 function autosaveDraft() {
   try { refreshTodayRing(); } catch (e) {}
   clearTimeout(_autosaveTimer);
@@ -1836,7 +1874,17 @@ function autosaveDraft() {
   // globals when you switch day or tab, and the deep-clone means this reference stays intact —
   // so a pending save always lands on the entry it was actually editing (no cross-day loss).
   const targetDate = logDate, targetDraft = draft;
-  _autosaveTimer = setTimeout(() => { _autosaveTimer = null; saveDraftNow(targetDate, targetDraft); }, 700);
+  _pendingSave = [targetDate, targetDraft];
+  _autosaveTimer = setTimeout(() => { _autosaveTimer = null; const p = _pendingSave; _pendingSave = null; if (p) saveDraftNow(p[0], p[1]); }, 700);
+}
+/* Run a pending autosave NOW. Anything that re-reads the entry from storage (loadDraft, a sync
+   merge) or that the app may not come back from (hidden, killed, reloaded for an update) must
+   call this first, or the last 700 ms of typing and ticking is silently thrown away. */
+function flushAutosave() {
+  if (!_pendingSave) return;
+  clearTimeout(_autosaveTimer); _autosaveTimer = null;
+  const p = _pendingSave; _pendingSave = null;
+  saveDraftNow(p[0], p[1]);
 }
 /* ---------- Support Daylog ----------
    A tip jar, through Google Play Billing, because that is the only rail Play's anti-steering
@@ -2052,8 +2100,8 @@ function celebSpend() {
 let _awTimer = null, _awDate = null;
 // Backgrounding or closing the app must not eat a pending scan — Android can kill the
 // WebView at any point after onPause, and a dropped timer would lose the award silently.
-document.addEventListener('visibilitychange', () => { if (document.hidden) { try { awardsFlush(); } catch (e) {} } });
-window.addEventListener('pagehide', () => { try { awardsFlush(); } catch (e) {} });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} } });
+window.addEventListener('pagehide', () => { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} });
 function checkNewAwardsSoon(savedDate) {
   _awDate = savedDate || _awDate;
   if (_awTimer) clearTimeout(_awTimer);
@@ -2147,6 +2195,7 @@ document.addEventListener('click', (ev) => {
 });
 function saveDraftNow(date, d) {
   d.updatedAt = new Date().toISOString();
+  delete d.sample;   // a sample day you wrote in is yours now: "Clear sample" must not delete it
   d.tasks = tasksForDate(date);
   // Preserve fields owned by other flows (Gym writes workoutsDone/workoutDetail, Time writes
   // timeSummary) so a Log autosave can't blindly clobber them with a stale snapshot.
@@ -2172,6 +2221,7 @@ document.addEventListener('change', (ev) => {
     const v = ev.target.value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { ev.target.value = logDate; return; }
     logDate = v; openToday();
+    if (_editFromHist) _editFromHist = v;   // Edit, then a different day picked: Done/Back go to THAT day's page
   }
   if (ev.target.id === 'dash-range') { dashRange = +ev.target.value; renderDash(); }   // Stats range dropdown (#stats)
 });
@@ -2199,7 +2249,10 @@ document.addEventListener('change', (ev) => {
 });
 document.addEventListener('click', async (ev) => {
   if (ev.target.id !== 'save-entry') return;
-  clearTimeout(_autosaveTimer); _autosaveTimer = null;   // no stale debounced save left behind
+  // A pending autosave for this same draft is superseded by the save below; one for anything
+  // else (another day, a draft re-read since) is real work and runs first.
+  if (_pendingSave && (_pendingSave[0] !== logDate || _pendingSave[1] !== draft)) flushAutosave();
+  clearTimeout(_autosaveTimer); _autosaveTimer = null; _pendingSave = null;
   const ok = saveDraftNow(logDate, draft);   // merge-safe path (preserves gym/time fields)
   // Only say it saved if it saved. On a full phone this used to say "Saved 🎉" over a write
   // that never landed, and even overwrote the quota warning in the same tick.
@@ -2229,7 +2282,8 @@ document.addEventListener('click', (ev) => {
     document.body.classList.remove('kbd-open');
     toast('Checklist item added'); return;
   }
-  if (ev.target.id === 'log-open-gym') { gymDate = logDate; navigateTo('gym'); return; }   // gym reachable from Log home (#menu-7)
+  // gym reachable from Log home (#menu-7) — show, not navigateTo, which resets gymDate to today
+  if (ev.target.id === 'log-open-gym') { gymDate = logDate; show('gym'); return; }
   const ut = ev.target.closest('[data-use-tracked]');
   if (ut) { const k = ut.dataset.useTracked; draft[k] = +ut.dataset.trackedVal;
     if (k === 'sleepHours') { draft.bedTime = ''; draft.wakeTime = ''; }   // tracked value replaces manual bed/wake
@@ -2364,6 +2418,10 @@ document.addEventListener('click', (ev) => {
   const sc = ev.target.closest('[data-setcolor]');
   if (sc) { setColor(sc.dataset.setcolor, sc.dataset.color); return; }
   if (ev.target.id === 'note-add-btn') return addNote();
+  const nat = ev.target.closest('[data-note-attach]');
+  if (nat) { openAttachId = openAttachId === nat.dataset.noteAttach ? null : nat.dataset.noteAttach; renderNotes(); return; }
+  const ord = ev.target.closest('[data-orphan-doc]');
+  if (ord) { if (mediaRestoreDoc(ord.dataset.orphanDoc)) { renderNotes(); toast('Back in Write, as "Recovered photos"'); } return; }
   const orn = ev.target.closest('[data-orphan-note]');
   if (orn) { if (mediaCommitNote(orn.dataset.orphanNote, '')) { renderNotes(); toast('Back in your notes'); } return; }
   const dn = ev.target.closest('[data-delnote]');
@@ -2392,21 +2450,32 @@ function renderNotes() {
   document.getElementById('screen-title').textContent = 'Notes';
   const notes = DB.notes();
   document.getElementById('screen-sub').textContent = `${notes.length} note${notes.length===1?'':'s'}`;
+  /* Every note can take photos and voice notes, not only a new one. The slot is always there
+     (empty, and hidden by CSS, until something is added) so that a photo or a recording
+     added to an older note shows up in place. */
+  const media = mediaSupported(), today = todayStr();
   const item = n => `<div class="lrow note" data-id="${n.id}" style="${n.color?`border-left:3px solid ${colorHex(n.color)}`:''}">
     <div class="lrow-main">
       <span class="drag-handle" data-drag>⠿</span>
       <textarea class="note-text" data-note="${n.id}" rows="1" placeholder="Note…">${escapeHtml(n.text)}</textarea>
+      ${media ? `<button class="natt${openAttachId === n.id ? ' on' : ''}" data-note-attach="${escapeHtml(n.id)}" aria-label="Add a photo or voice note" aria-expanded="${openAttachId === n.id}" title="Photo or voice">${icon('camera', 17)}</button>` : ''}
       <button class="pal" data-palette="${n.id}" title="highlight color"${n.color?` style="background:${colorHex(n.color)};border-color:${colorHex(n.color)}"`:''}></button>
       <button class="del" data-delnote="${n.id}">×</button>
     </div>
-    ${mediaHas('note:' + n.id) ? mediaSlot('note:' + n.id, '', { compact: true }) : ''}
+    ${media && openAttachId === n.id ? `<div class="media-acts natt-acts">
+      <button class="m-act" data-madd="camera" data-mctx="note:${escapeHtml(n.id)}" data-mday="${today}">${icon('camera', 20)}<span>Photo</span></button>
+      <button class="m-act" data-madd="gallery" data-mctx="note:${escapeHtml(n.id)}" data-mday="${today}">${icon('image', 20)}<span>Gallery</span></button>
+      <button class="m-act" data-mrec data-mctx="note:${escapeHtml(n.id)}" data-mday="${today}"${_rec ? ' disabled' : ''}>${icon('mic', 20)}<span>Voice</span></button>
+    </div>` : ''}
+    ${media ? mediaSlot('note:' + n.id, today, { compact: true }) : ''}
     ${openColorId===n.id ? swatchStrip(n.id) : ''}
   </div>`;
   const orphans = _mediaReady ? mediaOrphanCtxs() : [];
   const orphanHTML = orphans.length ? `<div class="card">
-      <h2>Unattached photos &amp; voice notes <span class="hint">their note was deleted on another device or replaced by a restore</span></h2>
+      <h2>Unattached photos &amp; voice notes <span class="hint">their note or article was deleted on another device or replaced by a restore</span></h2>
       ${orphans.map(c => `<div class="orphan-row">${mediaSlot(c, '', { compact: true })}
-        <button class="btn btn-ghost btn-sm" data-orphan-note="${escapeHtml(c.slice(5))}">Make it a note again</button></div>`).join('')}
+        ${c.indexOf('doc:') === 0 ? `<button class="btn btn-ghost btn-sm" data-orphan-doc="${escapeHtml(c)}">Make it an article again</button>`
+          : `<button class="btn btn-ghost btn-sm" data-orphan-note="${escapeHtml(c.slice(5))}">Make it a note again</button>`}</div>`).join('')}
     </div>` : '';
   document.getElementById('s-notes').innerHTML = `
     <div class="card">
@@ -2421,7 +2490,7 @@ function renderNotes() {
         <button class="m-act" data-mrec data-mctx="note:new" data-mday="${todayStr()}">${icon('mic', 20)}<span>Voice</span></button>
       </div>
       ${mediaSlot('note:new', todayStr(), { compact: true })}` : ''}
-      <div class="hint" style="margin-top:8px">Drag ⠿ to reorder · tap ◌ to color · 🎤 to speak. Photo and Voice save a new note, with anything you typed as its text.</div>
+      <div class="hint" style="margin-top:8px">Drag ⠿ to reorder · tap ◌ to color · 🎤 to speak. Photo and Voice save a new note, with anything you typed as its text${media ? '. To add to a note you already have, tap its camera' : ''}.</div>
     </div>
     <div class="card" id="note-list" style="padding:4px 16px">
       ${notes.length ? notes.map(item).join('') : '<div class="empty">No notes yet. Add one above 👆</div>'}
@@ -4499,7 +4568,7 @@ function runSearch(q) {
   _media.forEach(r => { if (r.kind === 'photo' && hit(r.caption)) capRows.push(r); });
   capRows.sort((a, b) => b.day.localeCompare(a.day));
   if (capRows.length) groups.push(['📷 Photo captions', capRows.map(r =>
-    `<div class="sr-row sr-photo" data-sr="${r.ctx === 'log' ? 'log' : 'note'}" data-d="${r.day}">
+    `<div class="sr-row sr-photo" data-sr="${r.ctx === 'log' ? 'log' : r.ctx.indexOf('doc:') === 0 ? 'doc' : 'note'}" data-d="${r.day}"${r.ctx.indexOf('doc:') === 0 ? ` data-id="${escapeHtml(r.ctx.slice(4))}"` : ''}>
       <button class="mthumb sr-thumb" data-mview="${r.id}" aria-label="Open photo"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy"></button>
       <span class="sr-when">${prettyDate(r.day).replace(/, \d{4}$/, '')}</span><span class="sr-snip">${snippet(r.caption, q)}</span></div>`)]);
   if (!groups.length) return `<div class="empty">Nothing found for “${escapeHtml(q)}”.</div>`;
@@ -4521,7 +4590,7 @@ document.addEventListener('click', (ev) => {
   const row = ev.target.closest('.sr-row'); if (!row || !document.getElementById('s-search').classList.contains('on')) return;
   if (ev.target.closest('[data-mview]')) return;   // a caption hit's thumbnail opens the photo, not the day
   const kind = row.dataset.sr;
-  if (kind === 'log') { logDate = row.dataset.d; show('today'); }
+  if (kind === 'log') dayOpen(row.dataset.d);
   else if (kind === 'task') show('tasks');
   else if (kind === 'note') show('notes');
   else if (kind === 'plan') { curPlan = row.dataset.id; show('plans'); }
@@ -4590,7 +4659,7 @@ document.addEventListener('click', (ev) => {
    every empty field showing, when what you wanted was to look back at the day. This page
    shows what the day holds and nothing it does not. "Edit" opens the Log for that day, and
    Back or Done there brings you back here. */
-let histDay = null, _histScroll = 0, _editFromHist = null;
+let histDay = null, _histScroll = 0, _histTabWas = null, _editFromHist = null, _dayFrom = null;
 function longDate(d) {
   try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return d; }
 }
@@ -4732,9 +4801,9 @@ function historyDayHTML(d) {
     return rows.length ? `<div class="hd-deep"><h3>${escapeHtml(stripLeadEmoji(s.title))}</h3>${rows.join('')}</div>` : '';
   }).join('') : '';
 
-  const nothing = !en && !items.length && !clips.length && !exDone.length && !plan && !money && !notesHTML;
+  const nothing = !en && !tiles.length && !items.length && !clips.length && !exDone.length && !plan && !money && !notesHTML;
   return `<div class="hd-nav">
-      <button class="back-btn" data-hday-back>← All days</button>
+      <button class="back-btn" data-hday-back>← ${_dayFrom ? escapeHtml(dayFromLabel(_dayFrom.screen)) : 'All days'}</button>
       <span class="hd-step">
         <button class="hd-arrow" ${nb.older ? `data-hday-go="${nb.older}"` : 'disabled'} aria-label="Older day">${icon('chevL', 20)}</button>
         <button class="hd-arrow" ${nb.newer ? `data-hday-go="${nb.newer}"` : 'disabled'} aria-label="Newer day">${icon('chevR', 20)}</button>
@@ -4768,20 +4837,43 @@ function histDayRefresh() {
   const y = window.scrollY; renderHistoryDay(histDay); window.scrollTo(0, y);
 }
 function histDayOpen(d) {
-  if (!histDay) _histScroll = window.scrollY || 0;    // the list's place, for coming back to it
+  // the list's place and tab (Days or Photos, via the viewer's "Open day"), for coming back to it
+  if (!histDay) { _histScroll = window.scrollY || 0; _histTabWas = histTab; }
   histDay = d; histTab = 'days';
   if (document.getElementById('s-history').classList.contains('on')) renderHistory(); else show('history');
   window.scrollTo(0, 0);
 }
 function histDayClose() {
-  histDay = null; renderHistory();
-  window.scrollTo(0, _histScroll);
+  histDay = null;
+  // instant, not the page's smooth scroll: back should land where you were, not glide 5,000px to it
+  // Edit moved logDate to this day; put it back, or "← Log" would land on the old day's Log
+  // and the next thing typed there would be saved to it.
+  if (_dayFrom) { const f = _dayFrom; _dayFrom = null; logDate = f.logDate; show(f.screen); window.scrollTo({ top: f.y, behavior: 'instant' }); return; }
+  if (_histTabWas) { histTab = _histTabWas; _histTabWas = null; }
+  renderHistory();
+  window.scrollTo({ top: _histScroll, behavior: 'instant' });
+}
+/* Every other "look at that day" tap — Calendar, year in pixels, personal bests, Search,
+   On this day — opens the same read-only page, never the Log. Back goes to where it was
+   tapped; only Edit opens the Log. */
+function dayOpen(d) {
+  const cur = ((document.querySelector('.screen.on') || {}).id || '').replace('s-', '');
+  if (cur === 'history') { histDayOpen(d); return; }
+  _dayFrom = { screen: cur || defaultTab(), y: window.scrollY || 0, logDate };
+  histDay = d; histTab = 'days';
+  show('history');
+}
+function dayFromLabel(k) {
+  if (k === 'today') return 'Log';
+  if (k === 'cal') return 'Calendar';
+  const n = navCfg().find(x => x.k === k);
+  return n ? n.label : 'Back';
 }
 /* Leaving the Log after "Edit": flush the debounced autosave first, so the day page shows
    the change that was typed a moment ago rather than the one before it. */
 function histReturnFromEdit() {
   const d = _editFromHist; _editFromHist = null;
-  if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; saveDraftNow(logDate, draft); }
+  flushAutosave();
   histDay = d; show('history');
 }
 document.addEventListener('click', (ev) => {
@@ -4811,12 +4903,27 @@ let docsSyncTimer;
 function syncDocs() { clearTimeout(docsSyncTimer); docsSyncTimer = setTimeout(() => {
   const url = DB.settings().syncUrl; if (!url) return;
   const items = DB.docs().map(d => ({ title: d.title || 'Untitled', updated: (d.updated || '').slice(0, 10),
-    text: (d.blocks || []).map(b => (b.t === 'h' ? '## ' : b.t === 'c' ? (b.done ? '[x] ' : '[ ] ') : b.t === 'b' ? '• ' : '') + b.text).join('\n') }));
+    text: (d.blocks || []).map(b => b.t === 'i' ? '[photo' + (_media.get(b.mid) && _media.get(b.mid).caption ? ': ' + _media.get(b.mid).caption : '') + ']'
+      : (b.t === 'h' ? '## ' : b.t === 'c' ? (b.done ? '[x] ' : '[ ] ') : b.t === 'b' ? '• ' : '') + (b.text || '')).join('\n') }));
   fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ type: 'docs', items }) }).catch(() => {});
 }, 2000); }
 
+/* A photo block holds a media id, never the picture: the photo lives in IndexedDB with
+   ctx 'doc:<docId>', like a note's. On another synced phone the block arrives without it. */
+function photoBlockRow(b) {
+  const r = _media.get(b.mid);
+  const pic = r ? `<button class="mthumb blk-pic" data-mview="${escapeHtml(r.id)}" aria-label="Open photo${r.caption ? ': ' + escapeHtml(r.caption) : ''}"><img src="${mediaUrl(r, 'f')}" alt="" loading="lazy" decoding="async"></button>
+      ${r.caption ? `<div class="blk-cap">${escapeHtml(r.caption)}</div>` : ''}`
+    : `<div class="blk-nopic">${_mediaReady ? 'This photo is not on this phone' : 'Loading…'}</div>`;
+  return `<div class="blk-row blk-photo" data-id="${b.id}">
+    <span class="drag-handle" data-drag>⠿</span>
+    <div class="blk-pic-wrap">${pic}</div>
+    <button class="del" data-blkdel="${b.id}" aria-label="Remove photo">×</button>
+  </div>`;
+}
 function blockRow(b) {
+  if (b.t === 'i') return photoBlockRow(b);
   const ta = `<textarea class="blk blk-${b.t}" data-blk="${b.id}" rows="1"
     placeholder="${b.t === 'h' ? 'Heading…' : b.t === 'c' ? 'To-do…' : b.t === 'b' ? 'Point…' : 'Write… (or tap 🎤 and speak)'}">${escapeHtml(b.text || '')}</textarea>`;
   return `<div class="blk-row ${b.t === 'c' && b.done ? 'done' : ''}" data-id="${b.id}">
@@ -4860,7 +4967,7 @@ function renderWrite() {
     <button class="back-btn" id="doc-back">← All articles</button>
     <div class="card">
       <input type="text" class="doc-title-input" data-doctitle="${d.id}" value="${escapeHtml(d.title || '')}" placeholder="Article title…">
-      <div id="blk-list" style="margin-top:10px">${(d.blocks || []).map(blockRow).join('') || '<div class="empty">Empty — add a block below 👇</div>'}</div>
+      <div id="blk-list" data-mset="doc" style="margin-top:10px">${(d.blocks || []).map(blockRow).join('') || '<div class="empty">Empty — add a block below 👇</div>'}</div>
       <div class="blk-toolbar">
         <button data-addblk="h">H Heading</button>
         <button data-addblk="p">¶ Text</button>
@@ -4868,6 +4975,10 @@ function renderWrite() {
         <button data-addblk="b">• Bullet</button>
         <button data-mic="#blk-focus-target" id="doc-mic">🎤</button>
       </div>
+      ${mediaSupported() ? `<div class="media-acts blk-photo-acts">
+        <button class="m-act" data-madd="camera" data-mctx="doc:${escapeHtml(d.id)}" data-mday="${todayStr()}">${icon('camera', 20)}<span>Camera</span></button>
+        <button class="m-act" data-madd="gallery" data-mctx="doc:${escapeHtml(d.id)}" data-mday="${todayStr()}">${icon('image', 20)}<span>Photo</span></button>
+      </div>` : ''}
       <div class="btn-row" style="margin-top:12px">
         <button class="btn btn-ghost btn-sm" id="doc-del" style="color:var(--bad)">🗑 Delete article</button>
       </div>
@@ -4878,6 +4989,30 @@ function renderWrite() {
     doc.blocks = ids.map(id => (doc.blocks || []).find(b => b.id === id)).filter(Boolean);
     doc.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite();
   });
+}
+/* A photo picked in the editor becomes a block at the end of its article. If the article
+   cannot be saved (storage full) the photo stays, and Notes ▸ Unattached lists it. */
+function docPhotoBlock(docId, mid) {
+  const ds = DB.docs(); const d = ds.find(x => x.id === docId); if (!d) return false;
+  d.blocks = d.blocks || [];
+  d.blocks.push({ id: 'bk' + Date.now() + Math.floor(Math.random() * 99), t: 'i', mid, text: '' });
+  d.updated = new Date().toISOString();
+  if (DB.saveDocs(ds) === false) { toast('The photo is saved, but the article could not be — phone storage is full', true); return false; }
+  return true;
+}
+function docDropBlocks(docId, pred) {
+  const ds = DB.docs(); const d = ds.find(x => x.id === docId); if (!d) return;
+  d.blocks = (d.blocks || []).filter(b => !pred(b)); d.updated = new Date().toISOString(); DB.saveDocs(ds);
+  writeRefresh();
+}
+/* The editor shows photos, so a photo added, deleted or captioned elsewhere (the viewer)
+   redraws it — only when it has a photo block, so typing elsewhere is never interrupted. */
+function writeRefresh() {
+  const sc = document.getElementById('s-write');
+  if (!sc || !sc.classList.contains('on')) return;
+  const d = curDoc && DB.docs().find(x => x.id === curDoc);
+  if (curDoc && !(d && (d.blocks || []).some(b => b.t === 'i'))) return;
+  const y = window.scrollY; renderWrite(); window.scrollTo({ top: y, behavior: 'instant' });
 }
 function addBlock(type, afterId) {
   const ds = DB.docs(); const d = ds.find(x => x.id === curDoc); if (!d) return null;
@@ -4905,8 +5040,12 @@ document.addEventListener('click', (ev) => {
   if (od) { curDoc = od.dataset.opendoc; renderWrite(); window.scrollTo(0, 0); return; }
   if (ev.target.id === 'doc-back') { curDoc = null; renderWrite(); return; }
   if (ev.target.id === 'doc-del') {
-    if (!confirm('Delete this whole article?')) return;
-    const wrote1 = DB.saveDocs(DB.docs().filter(x => x.id !== curDoc)); curDoc = null; renderWrite(); savedToast(wrote1, 'Article deleted'); return;
+    const did = curDoc, att = mediaList('doc:' + did, null).map(r => r.id);
+    if (!confirm(att.length ? `Delete this whole article and its ${att.length} photo${att.length === 1 ? '' : 's'}? This cannot be undone.` : 'Delete this whole article?')) return;
+    const drop = () => { const wrote1 = DB.saveDocs(DB.docs().filter(x => x.id !== did)); if (curDoc === did) curDoc = null; renderWrite(); savedToast(wrote1, 'Article deleted'); };
+    if (!att.length) { drop(); return; }
+    mediaDelete(att).then(ok => { if (ok) drop(); });
+    return;
   }
   const ab = ev.target.closest('[data-addblk]');
   if (ab) { addBlock(ab.dataset.addblk); return; }
@@ -4916,6 +5055,13 @@ document.addEventListener('click', (ev) => {
     if (b) { b.done = !b.done; d.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite(); } return; }
   const bd = ev.target.closest('[data-blkdel]');
   if (bd) { const ds = DB.docs(); const d = ds.find(x => x.id === curDoc);
+    const blk = d && (d.blocks || []).find(z => z.id === bd.dataset.blkdel);
+    if (blk && blk.t === 'i' && _media.has(blk.mid)) {
+      if (!confirm('Remove this photo from the article and delete it? This cannot be undone.')) return;
+      // media first, as for a note: if that fails the block is still there to try again from
+      mediaDelete(blk.mid).then(ok => { if (ok) docDropBlocks(curDoc, z => z.id === blk.id); });
+      return;
+    }
     if (d) { d.blocks = (d.blocks || []).filter(z => z.id !== bd.dataset.blkdel); d.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite(); } return; }
 });
 /* typing saves live; the mic button always targets the block you touched last */
@@ -5843,7 +5989,7 @@ function renderCal() {
     </div>
     <div class="card">
       <h2>${prettyDate(calSel)} ${calSel === today ? '<span class="hint">today</span>' : ''}
-        <button class="btn btn-ghost btn-sm" style="float:right" data-callog="${calSel}">Open log →</button></h2>
+        <button class="btn btn-ghost btn-sm" style="float:right" data-callog="${calSel}">View day →</button></h2>
       ${pills}
       <h2 style="margin-top:14px">📌 Events <span class="hint">${evs.length ? evs.length : 'none yet'}</span></h2>
       ${evRows}
@@ -5865,7 +6011,7 @@ document.addEventListener('click', (ev) => {
   const dc = ev.target.closest('[data-calday]');
   if (dc) { calSel = dc.dataset.calday; renderCal(); return; }
   const ol = ev.target.closest('[data-callog]');
-  if (ol) { logDate = ol.dataset.callog; show('today'); return; }
+  if (ol) { dayOpen(ol.dataset.callog); return; }
   if (ev.target.id === 'ev-add') {
     const time = document.getElementById('ev-new-time').value;
     const label = document.getElementById('ev-new-label').value.trim();
@@ -5975,7 +6121,8 @@ function storagePageHTML() {
       <h2 class="h2-icon">${hicon('image')}<span>Shrink older photos</span></h2>
       <div class="hint" style="margin-bottom:10px">${ns === 1 ? 'One photo was' : ns + ' photos were'} saved before Daylog compressed photos this well.
         Shrinking re-saves ${ns === 1 ? 'it' : 'them'} at the size new photos use: they look the same on your phone's screen and usually take less than half the space. It runs on this phone.</div>
-      <button class="btn btn-primary" id="st-shrink">Shrink ${ns} photo${ns === 1 ? '' : 's'}</button>
+      ${_shrinkNow ? `<button class="btn btn-primary" id="st-shrink" disabled>Shrinking ${_shrinkNow.done} of ${_shrinkNow.total}…</button>`
+        : `<button class="btn btn-primary" id="st-shrink">Shrink ${ns} photo${ns === 1 ? '' : 's'}</button>`}
     </div>` : '') + `
     <div class="hint st-note">New photos are saved small (usually 100–300 KB each) and voice notes at about 180 KB a minute.
       Android's <b>Settings ▸ Apps ▸ Daylog</b> shows a bigger number than this page, because it also counts the app itself and its temporary files.
@@ -5991,8 +6138,11 @@ document.addEventListener('click', async (ev) => {
   b.disabled = true;
   const n0 = mediaShrinkCount();
   b.textContent = `Shrinking 0 of ${n0}…`;
-  const res = await mediaShrinkAll(r => { if (b.isConnected) b.textContent = `Shrinking ${r.done} of ${r.total}…`; });
+  // Look the button up each step: leaving Storage and coming back draws a new one.
+  const res = await mediaShrinkAll(r => { const x = document.getElementById('st-shrink'); if (x) x.textContent = `Shrinking ${r.done} of ${r.total}…`; });
+  if (res.busy) return;
   if (res.full) toast('Your phone ran out of space part-way. Free some up, then try again', true);
+  else if (res.failed) toast('Could not save the smaller copies. Nothing was lost — try again', true);
   else toast(res.changed ? `Saved ${fmtBytes(res.saved)} · ${res.changed} photo${res.changed === 1 ? '' : 's'} shrunk` : 'They were already as small as they can usefully get');
   if (settingsPage === 'storage') renderSettingsIfShown();
 });
@@ -6645,7 +6795,7 @@ async function sendFeedback(text, contact) {
    restore on a new phone brings them back.
 
    A record:  { id, kind: 'photo'|'voice', mime, blob, thumb?, day: 'YYYY-MM-DD',
-                ctx: 'log' | 'note:<noteId>', ts, w?, h?, dur?, size, caption? }
+                ctx: 'log' | 'note:<noteId>' | 'doc:<docId>' (a photo block in Write), ts, w?, h?, dur?, size, caption? }
 
    Photos are re-encoded on the phone (longest edge 1280px, WebP where the phone can write
    it): a 12 MP camera shot is 4-6 MB and would fill a cheap phone in a few hundred days. On
@@ -6780,14 +6930,23 @@ function mediaCommitNote(id, text) {
    backup, or a note save that failed. Never silently dropped: the Notes screen lists them. */
 function mediaOrphanCtxs() {
   const ids = new Set(DB.notes().map(n => 'note:' + n.id)), out = new Set();
-  _media.forEach(r => { if (r.ctx.indexOf('note:') === 0 && r.ctx !== 'note:new' && !ids.has(r.ctx)) out.add(r.ctx); });
+  DB.docs().forEach(d => ids.add('doc:' + d.id));
+  _media.forEach(r => { if ((r.ctx.indexOf('note:') === 0 && r.ctx !== 'note:new') || r.ctx.indexOf('doc:') === 0) { if (!ids.has(r.ctx)) out.add(r.ctx); } });
   return [...out];
+}
+/* An article's photos whose article is gone come back as a new article holding them. */
+function mediaRestoreDoc(ctx) {
+  const id = ctx.slice(4), ds = DB.docs(); if (ds.some(d => d.id === id)) return true;
+  const pics = mediaList(ctx, null).filter(r => r.kind === 'photo');
+  ds.unshift({ id, title: 'Recovered photos', blocks: pics.map((r, i) => ({ id: 'bk' + Date.now() + i, t: 'i', mid: r.id, text: '' })),
+    created: todayStr(), updated: new Date().toISOString() });
+  return DB.saveDocs(ds) !== false;
 }
 /* Things that must not be cut off by an app-update reload (see the controllerchange handler). */
 let _mediaBusy = 0, _reloadWhenIdle = false;
 function mediaBusyNow() { return !!(_rec || _recStarting || _mediaBusy); }
 function mediaIdleCheck() {
-  if (_reloadWhenIdle && !mediaBusyNow()) { _reloadWhenIdle = false; toast('Daylog updated — reloading'); setTimeout(() => location.reload(), 1500); }
+  if (_reloadWhenIdle && !mediaBusyNow()) { _reloadWhenIdle = false; toast('Daylog updated — reloading'); setTimeout(() => { try { flushAutosave(); } catch (e) {} location.reload(); }, 1500); }
 }
 function mediaAfterNote() {
   const sc = document.getElementById('s-notes');
@@ -6875,14 +7034,14 @@ async function mediaPhotoRecord(file, ctx, day) {
    photo that cannot be decoded is left exactly as it is. */
 function mediaShrinkable(r) { return !!r && r.kind === 'photo' && (r.enc || 0) < MEDIA_ENC; }
 function mediaShrinkCount() { let n = 0; _media.forEach(r => { if (mediaShrinkable(r)) n++; }); return n; }
-let _shrinking = false;
+let _shrinking = false, _shrinkNow = null;   // _shrinkNow: the running shrink's progress, for a redrawn Storage page
 async function mediaShrinkAll(onStep) {
-  const res = { done: 0, changed: 0, saved: 0, total: 0, full: false };
-  if (_shrinking) return res;
+  const res = { done: 0, changed: 0, saved: 0, total: 0, full: false, failed: false, busy: false };
+  if (_shrinking) { res.busy = true; return res; }
   const todo = [..._media.values()].filter(mediaShrinkable);
   res.total = todo.length;
   if (!todo.length) return res;
-  _shrinking = true; _mediaBusy++;
+  _shrinking = true; _shrinkNow = res; _mediaBusy++;
   try {
     for (const r of todo) {
       if (!_media.has(r.id)) { res.done++; continue; }     // deleted while this ran
@@ -6891,15 +7050,20 @@ async function mediaShrinkAll(onStep) {
       try { p = await mediaPhotoBlobs(r.blob); } catch (e) { p = null; }
       const better = p && p.size < old * 0.9;
       const next = Object.assign({}, r, better ? p : {}, { enc: MEDIA_ENC });
+      // Deleted while it was being re-encoded: a put() now would bring it back from the dead.
+      if (!_media.has(r.id)) { res.done++; continue; }
       try { await mediaWrite(s => s.put(next)); }
-      catch (e) { res.full = /quota/i.test(String(e && (e.name || '') + (e.message || ''))); break; }
+      catch (e) { res.full = /quota/i.test(String(e && (e.name || '') + (e.message || ''))); res.failed = !res.full; break; }
+      // A delete already queued before the put commits first and the put then re-creates the
+      // photo. mediaDelete drops it from _media once its delete is done, so check again.
+      if (!_media.has(r.id)) { try { await mediaWrite(s => s.delete(r.id)); } catch (e) {} res.done++; continue; }
       if (better) { mediaRevoke(r.id); res.changed++; res.saved += old - p.size; }
       if (_media.has(r.id)) _media.set(r.id, next);
       res.done++;
       if (onStep) onStep(res);
     }
   } finally {
-    _shrinking = false; _mediaBusy--;
+    _shrinking = false; _shrinkNow = null; _mediaBusy--;
     // New blobs live in memory; re-read so they become disk-backed handles (see mediaRestore).
     if (res.changed) await mediaLoad();
     mediaIdleCheck();
@@ -6939,6 +7103,7 @@ async function mediaTakeFiles(files) {
       let rec;
       try { rec = await mediaPhotoRecord(f, ctx, t.day); } catch (e) { bad++; continue; }
       if (await mediaAdd(rec)) saved++; else break;      // out of space: stop, mediaAdd said so
+      if (ctx.indexOf('doc:') === 0) docPhotoBlock(ctx.slice(4), rec.id);
       // The note exists from the FIRST saved photo, so an interruption cannot strand the rest.
       if (newNote && saved === 1) { mediaCommitNote(newNote); mediaAfterNote(); }
     }
@@ -7130,6 +7295,10 @@ function voiceRowHTML(r, canDelete) {
 }
 function refreshMediaSlots() {
   histDayRefresh();
+  writeRefresh();
+  // History ▸ Photos holds object URLs too, and mediaLoad() (after a shrink or a restore) revokes them all
+  const hs = document.getElementById('s-history');
+  if (hs && hs.classList.contains('on') && !histDay && histTab === 'photos') { const y = window.scrollY; renderHistory(); window.scrollTo({ top: y, behavior: 'instant' }); }
   document.querySelectorAll('.media-slot').forEach(s => {
     s.innerHTML = mediaSlotHTML(s.dataset.mctx, s.dataset.mday, { compact: !!s.dataset.mcompact });
   });
@@ -7273,6 +7442,7 @@ async function mediaConfirmDelete(id) {
   const rec = _media.get(id); if (!rec) return;
   if (!confirm(rec.kind === 'photo' ? 'Delete this photo? This cannot be undone.' : 'Delete this voice note? This cannot be undone.')) return;
   if (!(await mediaDelete(id))) return;
+  if (rec.ctx.indexOf('doc:') === 0) docDropBlocks(rec.ctx.slice(4), b => b.t === 'i' && b.mid === id);
   if (_mview) {
     _mview.ids = _mview.ids.filter(x => x !== id);
     if (!_mview.ids.length) mediaViewClose();
@@ -7299,7 +7469,7 @@ document.addEventListener('click', (ev) => {
     mediaViewOpen(d.mview, set ? [...set.querySelectorAll('[data-mview]')].map(x => x.dataset.mview) : null);
     return;
   }
-  if (d.mviewDay) { mediaViewClose(); histDayOpen(d.mviewDay); return; }
+  if (d.mviewDay) { mediaViewClose(); dayOpen(d.mviewDay); return; }
   if (d.mdel) { mediaConfirmDelete(d.mdel); return; }
   if (d.mshare) { mediaShare(d.mshare); return; }
   if (d.mviewClose !== undefined) { mediaViewClose(); return; }
@@ -7370,7 +7540,7 @@ function mediaItemValid(it) {
     && typeof it.id === 'string' && /^[\w-]{1,40}$/.test(it.id)
     && (it.kind === 'photo' || it.kind === 'voice')
     && typeof it.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(it.day)
-    && typeof it.ctx === 'string' && /^(log|note:[\w-]{1,40})$/.test(it.ctx)
+    && typeof it.ctx === 'string' && /^(log|note:[\w-]{1,40}|doc:[\w-]{1,40})$/.test(it.ctx)
     && typeof it.data === 'string' && it.data.length > 0
     && (it.mime == null || (typeof it.mime === 'string' && /^(image|audio)\/[\w.+-]+(;[\w=.,+ -]*)?$/.test(it.mime)));
 }
@@ -7760,8 +7930,15 @@ function beep(freq) {
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
   o.connect(g); g.connect(_ac.destination); o.start(t); o.stop(t + 0.47);
 }
+/* Two reminders due in the same minute (or one due while another is ringing) used to lose the
+   second: it was marked notified and then silently dropped here. Now it waits its turn. */
+let _alarmQueue = [];
 function fireAlarm(label, time, missed) {
-  const el = document.getElementById('alarm'); if (!el || el.classList.contains('on')) return;
+  const el = document.getElementById('alarm'); if (!el) return;
+  if (el.classList.contains('on')) {
+    if (el.dataset.label !== label && !_alarmQueue.some(q => q[0] === label)) _alarmQueue.push([label, time, missed]);
+    return;
+  }
   el.dataset.label = label; el.dataset.time = time || '';
   document.getElementById('alarm-label').textContent = label;
   document.getElementById('alarm-sub').textContent = (missed ? 'missed · ' : '') + (time || '') + ' reminder';
@@ -7775,6 +7952,8 @@ function stopAlarm() {
   const el = document.getElementById('alarm'); if (el) el.classList.remove('on');
   clearInterval(_alarmTimer); _alarmTimer = null;
   if (navigator.vibrate) navigator.vibrate(0);
+  const next = _alarmQueue.shift();
+  if (next) setTimeout(() => fireAlarm(...next), 600);   // a beat between them, so it reads as a new alarm
 }
 document.addEventListener('click', (ev) => {
   if (ev.target.id === 'alarm-dismiss') { stopAlarm(); return; }
@@ -7784,7 +7963,7 @@ document.addEventListener('click', (ev) => {
     toast('Snoozed 5 min'); setTimeout(() => fireAlarm(label, '', true), 5 * 60000);
   }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkReminders(true); scheduleNtfy(); syncTimelog(); refreshTimerNotif(); scheduleInactivityReminder(); if (hcPlugin()) syncHealth({ silent: true }); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { logRollover(); checkReminders(true); scheduleNtfy(); syncTimelog(); refreshTimerNotif(); scheduleInactivityReminder(); if (hcPlugin()) syncHealth({ silent: true }); } });
 if (hcPlugin()) setTimeout(() => syncHealth({ silent: true }), 4000);   // pull today's screen time/health shortly after open
 // Push the reminders list to the Sheet (a "Reminders" tab)
 function syncReminders() {
@@ -8318,7 +8497,7 @@ document.addEventListener('click', (ev) => {
   if (!b) return;
   const d = b.dataset.beOpen;
   if (!DB.entry(d)) { toast('Nothing logged on ' + prettyDate(d)); return; }
-  logDate = d; loadDraft(); show('today'); buzz(12); toast('Opened ' + prettyDate(d));
+  buzz(12); dayOpen(d);
 });
 
 /* ============================================================
@@ -13259,6 +13438,7 @@ function show(name) {
   // must never survive navigating away and come back still armed.
   if (name !== 'settings') { try { wipeReset(); } catch (e) {} settingsPage = null; }
   if (name !== 'today') _editFromHist = null;          // "back to the day" only from the Log it opened
+  if (name !== 'today' && name !== 'history') _dayFrom = null;
   const leaving = (document.querySelector('.screen.on') || {}).id !== 's-' + name;
   if (leaving) { voiceSaveIfRecording(); voiceHalt(); }
   mediaViewClose();
@@ -13300,7 +13480,7 @@ function navigateTo(name) {
   if (name === 'cal') { calSel = todayStr(); calMonth = calSel.slice(0, 7); }
   if (name === 'write') curDoc = null;                      // Write opens the article list
   if (name === 'history') histDay = null;                   // History opens the list of days
-  _editFromHist = null;
+  _editFromHist = null; _dayFrom = null;
   /* Picking Settings — from the menu, a pinned tab or More — opens its HOME, not whichever
      sub-page was last open, and disarms a half-started delete. Done here and not in show():
      the sync merge and the theme change re-render through show(), and must not throw someone
@@ -13771,7 +13951,7 @@ if ('serviceWorker' in navigator) {
       if (refreshing) return;
       // A voice note is only in memory until it is saved; a reload now would lose it.
       if (mediaBusyNow()) { _reloadWhenIdle = true; return; }
-      refreshing = true; location.reload();
+      refreshing = true; try { flushAutosave(); } catch (e) {} location.reload();
     });
   }
   navigator.serviceWorker.register('sw.js').then(reg => reg.update && reg.update()).catch(() => {});

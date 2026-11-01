@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v251';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v252';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -961,9 +961,12 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w21',
+  v: 'w22',
   items: [
-    '📷 <b>Photos &amp; voice notes</b> — the Log has a new <b>Photos &amp; voice</b> card, under Reflection. Take a photo, add some from your gallery, or record a voice note while the day is still fresh, and tap any photo to see it full-screen, caption it or share it. On the Notes screen, <b>Photo</b> and <b>Voice</b> each save a new note. Everything stays on your phone. Photos are shrunk to a few hundred KB, still sharp full-screen, and their location data is removed. They go into your backup file, so a new phone gets them back. They are not sent to the Google Sheet.',
+    '📖 <b>Look back at a day</b> — tapping a day in History now opens a page that shows the whole day: how it felt, your journal, photos and voice notes, your checklist, where the time went, workouts, money and notes. The <b>Edit</b> button takes you to the Log for that day, and Back brings you here again.',
+    '💾 <b>Settings ▸ Storage</b> — see how much space Daylog takes on your phone, and what takes it. New photos now take less than half the space they did, and voice notes are smaller too. If you added photos before this update, <b>Shrink older photos</b> there frees more than half their space.',
+    '📷 <b>Photos &amp; voice notes</b> — the Log has a new <b>Photos &amp; voice</b> card, under Reflection. Take a photo, add some from your gallery, or record a voice note while the day is still fresh, and tap any photo to see it full-screen, caption it or share it. On the Notes screen, <b>Photo</b> and <b>Voice</b> each save a new note. Everything stays on your phone. Photos are shrunk to a few hundred KB, still sharp full-screen, and their location data is removed. They go into your backup file, so a new phone gets them back. They are not sent to the Google Sheet. <b>On this day</b> now shows the photos you took a week, a month or a year ago; <b>History ▸ Photos</b> shows them all by month; and there is a <b>month-in-photos</b> share card.',
+    '💌 <b>Tell a friend</b> — Settings ▸ Support. Send an invite card or a link on WhatsApp. Daylog has no marketing budget, so people mostly find it this way. Story-shaped share cards now carry a small QR code to the Play Store too.',
     '\ud83e\udeb6 <b>A calmer start</b> \u2014 Daylog had grown to nineteen screens and a Log page that opened with <b>38 deep-log rating scales</b> switched on, before you had written a single thing. New installs now begin with the Log, Time, Focus, Stats and Habits; the other thirteen sit behind <b>More features</b> in the menu, each described by what it does, one tap to add. Setup went from five steps to three. <b>Nothing changed for you</b> \u2014 your menu, your Deep log and your layout are exactly as you left them; this only affects a fresh install.',
     '\ud83d\udcbe <b>Export a backup as a real file again</b> \u2014 please update in the Play Store. Inside the app, exporting could only ever offer \u201ccopy to clipboard\u201d, and the Share button next to it did nothing at all: Android\u2019s WebView has no share API and blocks ordinary downloads, and the failure was being swallowed silently. The new build writes the file straight to your <b>Downloads</b> folder, so Import can pick it like any other file. Until you update, the copy box now says why and the Share button tells you instead of failing quietly.',
     '\ud83d\udcca <b>Money now has a Charts tab</b> \u2014 net worth over 12 months, your spending so far this month drawn against the same point last month, income vs spending by month, a ranked category breakdown, a typical-spend-by-weekday profile, a calendar of every day\u2019s spending, and 12-month trends per category that only say \u201crising\u201d or \u201cfalling\u201d past a 15% change rather than dressing up noise as a trend.<br><br>Three things were wrong and are fixed: net worth used to show an account opened today as already holding its balance a year ago \u2014 accounts now have a start date and count for nothing before it. The weekday chart used the average, which one monthly rent payment could turn into \u201cFriday is your most expensive day\u201d; it now uses the middle day instead. And the spending calendar was washed out by a single big bill setting the scale, so it now scales to your ordinary days and marks where it clips.',
@@ -1005,7 +1008,7 @@ const WHATS_NEW = {
     '🎓 <b>Guided tour</b> — a 60-second walkthrough of everything (Settings ▸ Take the app tour)',
     '🧠 <b>Your patterns</b> — Stats now discovers YOUR sleep sweet spot, which habit actually lifts your mood, your peak focus hours & more',
     '🕸️ <b>Explore your Connections graph</b> — drag to pan, pinch to zoom',
-    '🧭 <b>Pin any tabs you want</b> to the bottom bar — ☰ Menu ▸ Edit tabs',
+    '🧭 <b>Pin any tabs you want</b> to the bottom bar — ☰ Menu ▸ Edit this menu',
     '🎙️ <b>Voice typing works in the app</b> — update Daylog in the Play Store, then tap Speak',
     '🎉 <b>Streak rewards</b> — full-screen celebration at 3, 5, 7, 10, 14… day streaks',
     '🔗 <b>Connected insights</b> in Stats — how sleep drives your mood, week vs last week',
@@ -1015,6 +1018,38 @@ const WHATS_NEW = {
   ],
 };
 function whatsNewHTML() { return ''; }   // replaced by the popup (showWhatsNewPopup)
+/* Someone using Daylog in an ANDROID BROWSER is one tap from the Play app, which can do what a
+   web page cannot: ring an alarm with the screen off, read Health Connect, measure screen
+   time. Say so once, plainly, and get out of the way — "Not now" is 30 days of silence and
+   "Get it" is forever. Data does not follow them across (the app's WebView has its own
+   storage), so anyone with entries is told how to carry them over before they go. */
+const PLAY_NUDGE_SNOOZE = 30 * 86400000;
+function playNudgeDue() {
+  if (window.Capacitor || !/Android/i.test(navigator.userAgent || '')) return false;
+  const st = safeParse(localStorage.getItem('dp.playNudge'), null) || {};
+  if (st.done) return false;
+  return !st.snoozed || Date.now() - st.snoozed > PLAY_NUDGE_SNOOZE;
+}
+function playNudgeHTML() {
+  if (!playNudgeDue()) return '';
+  const n = contentDates().length;
+  return `<div class="card play-nudge" id="play-nudge">
+    <div class="pn-h">${hicon('phone')}<b>Daylog is on Google Play</b></div>
+    <p>The same app, plus what a browser cannot do: alarms that ring while your phone is asleep, steps and sleep from Health Connect, and automatic screen time. Free, no account.</p>
+    ${n ? `<p class="pn-dim">Your ${n} logged day${n === 1 ? '' : 's'} here will not move across by themselves: <b>Settings ▸ Backup ▸ Export</b> here, then <b>Import</b> in the app.</p>` : ''}
+    <div class="pn-btns">
+      <a class="btn btn-primary" id="pn-go" href="${escapeHtml(playLink('pwa', 'web', 'nudge'))}" target="_blank" rel="noopener">Install the app</a>
+      <button class="btn btn-ghost" id="pn-later">Not now</button>
+    </div></div>`;
+}
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest) return;
+  if (ev.target.closest('#pn-go')) { safeSet('dp.playNudge', JSON.stringify({ done: true })); setTimeout(() => { const el = document.getElementById('play-nudge'); if (el) el.remove(); }, 300); return; }
+  if (ev.target.closest('#pn-later')) {
+    safeSet('dp.playNudge', JSON.stringify({ snoozed: Date.now() }));
+    const el = document.getElementById('play-nudge'); if (el) el.remove();
+  }
+});
 function showWhatsNewPopup() {
   if (localStorage.getItem('dp.whatsnew') === WHATS_NEW.v) return;
   let m = document.getElementById('wn-pop');
@@ -1047,10 +1082,12 @@ function throwbackHTML() {
     { d: addDays(logDate, -90),  label: '3 months ago' },
     { d: addDays(logDate, -365), label: 'A year ago' },
   ];
-  const hits = marks.filter(m => e[m.d]).slice(0, 2);
+  // A day with only a photo counts too: a picture from a year ago is the best "on this day".
+  const hits = marks.filter(m => e[m.d] || mediaDayCount(m.d).p).slice(0, 2);
   if (!hits.length) return '';
   const rows = hits.map(m => {
-    const en = e[m.d];
+    const en = e[m.d] || {};
+    const pics = mediaList('log', m.d).filter(r => r.kind === 'photo').slice(0, 3);
     const bits = [];
     if (en.mood != null) bits.push(`mood <b>${en.mood}</b>`);
     if (en.energy != null) bits.push(`energy <b>${en.energy}</b>`);
@@ -1063,6 +1100,7 @@ function throwbackHTML() {
       <div class="otd-when">${m.label}<span class="hint"> · ${prettyDate(m.d)}</span></div>
       ${bits.length ? `<div class="otd-stats">${bits.join(' · ')}</div>` : ''}
       ${quote}
+      ${pics.length ? `<div class="otd-pics">${pics.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(prettyDate(m.d))}"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>` : ''}
     </div>`;
   }).join('');
   return `<div class="card otd-card">
@@ -1075,7 +1113,7 @@ document.addEventListener('click', (ev) => {
   if (ev.target && ev.target.id === 'otd-hide') { ev.preventDefault();
     setLogSecHidden('onthisday', true); toast('Hidden — Customize ▸ Log screen sections to bring it back'); renderToday(); return; }
   const tb = ev.target.closest && ev.target.closest('[data-throwback]');
-  if (tb) { logDate = tb.dataset.throwback; loadDraft(); renderToday(); toast('Opened ' + prettyDate(logDate)); }
+  if (tb && !ev.target.closest('[data-mview]')) { logDate = tb.dataset.throwback; loadDraft(); renderToday(); toast('Opened ' + prettyDate(logDate)); }
 });
 
 /* ---------- Mood Meter (How We Feel / RULER's model) ----------
@@ -1616,6 +1654,9 @@ function refreshHabitChip(key) {
 }
 
 function renderToday() {
+  // The recording bar belongs to the day it started on; switching day would hide its Save
+  // button while the mic kept running.
+  if (_rec && _rec.ctx === 'log' && _rec.day !== logDate) voiceStop(false);
   const isToday = logDate === todayStr();
   document.getElementById('screen-title').textContent = isToday ? 'Today' : prettyDate(logDate);
   document.getElementById('screen-sub').textContent = isToday ? prettyDate(logDate) + ' · Daylog' : 'Editing past entry';
@@ -1662,7 +1703,7 @@ function renderToday() {
   const SEC = {
     fresh: () => freshHTML(),
     ring: () => todayRingHTML(),
-    onthisday: () => throwbackHTML(),
+    onthisday: () => `<div id="otd-slot">${throwbackHTML()}</div>`,
     core: () => `<div class="card">
       <div class="field"><label>Date</label>
         <input type="date" id="log-date" value="${logDate}" max="${todayStr()}"></div>
@@ -1713,6 +1754,7 @@ function renderToday() {
 
   document.getElementById('s-today').innerHTML = `
     ${whatsNewHTML()}
+    ${playNudgeHTML()}
     ${secHTML}
 
     <div class="log-footer">
@@ -2163,7 +2205,9 @@ document.addEventListener('click', async (ev) => {
   // that never landed, and even overwrote the quota warning in the same tick.
   if (ok === false) return;
   toast('Saved 🎉');
-  const sent = await syncEntry(logDate, draft);
+  const savedDate = logDate, savedDraft = draft;
+  if (_editFromHist === logDate) histReturnFromEdit();
+  const sent = await syncEntry(savedDate, savedDraft);
   // The Sheet POST is no-cors, so the response is opaque and we cannot read its status.
   // "Sent to your Sheet" is what we actually know; "synced ✓" was a claim we could not make.
   if (sent) toast('Sent to your Sheet 📤');
@@ -2202,7 +2246,7 @@ document.addEventListener('click', (ev) => {
       })
       .then(r => { if (!r) return;
         toast(r.granted ? 'Connected — ' + r.granted + ' of ' + r.of + ' metrics allowed' : 'Nothing allowed yet');
-        renderSettings(); })
+        renderSettingsIfShown(); })
       .catch(() => toast('Health Connect unavailable', true));
     return;
   }
@@ -2320,12 +2364,19 @@ document.addEventListener('click', (ev) => {
   const sc = ev.target.closest('[data-setcolor]');
   if (sc) { setColor(sc.dataset.setcolor, sc.dataset.color); return; }
   if (ev.target.id === 'note-add-btn') return addNote();
+  const orn = ev.target.closest('[data-orphan-note]');
+  if (orn) { if (mediaCommitNote(orn.dataset.orphanNote, '')) { renderNotes(); toast('Back in your notes'); } return; }
   const dn = ev.target.closest('[data-delnote]');
   if (dn) {
     const nid = dn.dataset.delnote, att = mediaList('note:' + nid, null).map(r => r.id);
-    if (att.length && !confirm(`Delete this note and its ${att.length} photo(s)/voice note(s)? This cannot be undone.`)) return;
-    DB.saveNotes(DB.notes().filter(n=>n.id!==nid)); renderNotes(); syncNotes();
-    if (att.length) mediaDelete(att).then(() => renderNotes());
+    if (!att.length) { DB.saveNotes(DB.notes().filter(n=>n.id!==nid)); renderNotes(); syncNotes(); return; }
+    if (!confirm(`Delete this note and its ${att.length} photo(s)/voice note(s)? This cannot be undone.`)) return;
+    // Media FIRST: if that fails the note is still there to try again from, instead of the
+    // pictures living on invisibly with nothing pointing at them.
+    mediaDelete(att).then(ok => {
+      if (!ok) return;
+      DB.saveNotes(DB.notes().filter(n=>n.id!==nid)); renderNotes(); syncNotes();
+    });
     return;
   }
 });
@@ -2351,6 +2402,12 @@ function renderNotes() {
     ${mediaHas('note:' + n.id) ? mediaSlot('note:' + n.id, '', { compact: true }) : ''}
     ${openColorId===n.id ? swatchStrip(n.id) : ''}
   </div>`;
+  const orphans = _mediaReady ? mediaOrphanCtxs() : [];
+  const orphanHTML = orphans.length ? `<div class="card">
+      <h2>Unattached photos &amp; voice notes <span class="hint">their note was deleted on another device or replaced by a restore</span></h2>
+      ${orphans.map(c => `<div class="orphan-row">${mediaSlot(c, '', { compact: true })}
+        <button class="btn btn-ghost btn-sm" data-orphan-note="${escapeHtml(c.slice(5))}">Make it a note again</button></div>`).join('')}
+    </div>` : '';
   document.getElementById('s-notes').innerHTML = `
     <div class="card">
       <div class="task-add">
@@ -2368,7 +2425,8 @@ function renderNotes() {
     </div>
     <div class="card" id="note-list" style="padding:4px 16px">
       ${notes.length ? notes.map(item).join('') : '<div class="empty">No notes yet. Add one above 👆</div>'}
-    </div>`;
+    </div>
+    ${orphanHTML}`;
   // auto-size textareas
   document.querySelectorAll('#note-list .note-text').forEach(t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; });
   enableDrag(document.getElementById('note-list'), ids => {
@@ -4389,7 +4447,7 @@ function renderSearch() {
   document.getElementById('s-search').innerHTML = sampleBannerHTML('these results') + `
     <div class="card">
       <div class="task-add">
-        <input type="text" id="search-q" placeholder="Search journals, tasks, notes… or #tag" autocomplete="off" value="${escapeHtml(searchQ)}">
+        <input type="text" id="search-q" placeholder="Search journals, notes, photo captions… or #tag" autocomplete="off" value="${escapeHtml(searchQ)}">
       </div>
     </div>
     <div id="search-results">${searchQ ? runSearch(searchQ) : '<div class="empty">Type at least 2 characters. Tip: search a <b>#tag</b> to see every day you mentioned it.</div>'}</div>`;
@@ -4436,6 +4494,14 @@ function runSearch(q) {
   const evRows = DB.events().filter(x => hit(x.label)).map(x =>
     `<div class="sr-row" data-sr="event" data-d="${x.date}"><span class="sr-when">${x.date}${x.time ? ' ' + x.time : ''}</span><span class="sr-snip">${snippet(x.label, q)}</span></div>`);
   if (evRows.length) groups.push(['📌 Events', evRows]);
+  // Photo captions: the thumbnail opens the photo, the rest of the row opens its day.
+  const capRows = [];
+  _media.forEach(r => { if (r.kind === 'photo' && hit(r.caption)) capRows.push(r); });
+  capRows.sort((a, b) => b.day.localeCompare(a.day));
+  if (capRows.length) groups.push(['📷 Photo captions', capRows.map(r =>
+    `<div class="sr-row sr-photo" data-sr="${r.ctx === 'log' ? 'log' : 'note'}" data-d="${r.day}">
+      <button class="mthumb sr-thumb" data-mview="${r.id}" aria-label="Open photo"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy"></button>
+      <span class="sr-when">${prettyDate(r.day).replace(/, \d{4}$/, '')}</span><span class="sr-snip">${snippet(r.caption, q)}</span></div>`)]);
   if (!groups.length) return `<div class="empty">Nothing found for “${escapeHtml(q)}”.</div>`;
   const total = groups.reduce((s, [, r]) => s + r.length, 0);
   return `<div class="hint" style="margin:2px 4px 8px">${total} result${total === 1 ? '' : 's'}</div>` +
@@ -4453,6 +4519,7 @@ document.addEventListener('click', (ev) => {
   const tc = ev.target.closest('.tag-chip[data-searchtag]');
   if (tc) { searchQ = tc.dataset.searchtag; navigateTo('search'); return; }
   const row = ev.target.closest('.sr-row'); if (!row || !document.getElementById('s-search').classList.contains('on')) return;
+  if (ev.target.closest('[data-mview]')) return;   // a caption hit's thumbnail opens the photo, not the day
   const kind = row.dataset.sr;
   if (kind === 'log') { logDate = row.dataset.d; show('today'); }
   else if (kind === 'task') show('tasks');
@@ -4465,26 +4532,267 @@ document.addEventListener('click', (ev) => {
 /* ============================================================
    SCREEN: HISTORY
    ============================================================ */
+let histTab = 'days';
+function monthLong(ym, withYear) {
+  try { return new Date(ym + '-15T12:00:00').toLocaleDateString('en', withYear ? { month: 'long', year: 'numeric' } : { month: 'long' }); }
+  catch (e) { return ym; }
+}
+/* Every Log photo, newest month first. A month is one card, so a long history stays a list of
+   short grids rather than one wall of thumbnails. */
+function historyPhotosHTML() {
+  if (!_mediaReady) return '<div class="empty">Loading…</div>';
+  const ph = [];
+  _media.forEach(r => { if (r.kind === 'photo' && r.ctx === 'log') ph.push(r); });
+  if (!ph.length) return `<div class="empty">No photos yet. Add one from the <b>Photos &amp; voice</b> card on the Log — a year from now, “On this day” will show it back to you.</div>`;
+  ph.sort((a, b) => b.day.localeCompare(a.day) || b.ts - a.ts);
+  const byMonth = {};
+  ph.forEach(r => (byMonth[r.day.slice(0, 7)] = byMonth[r.day.slice(0, 7)] || []).push(r));
+  return `<div data-mset="gallery">${Object.keys(byMonth).map(ym => `<div class="card hist-photos">
+    <h2>${escapeHtml(monthLong(ym, true))} <span class="hint">${byMonth[ym].length} photo${byMonth[ym].length === 1 ? '' : 's'}</span></h2>
+    <div class="mgrid">${byMonth[ym].map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(prettyDate(r.day))}"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>
+  </div>`).join('')}</div>
+  <div class="ss-acts"><button class="btn btn-ghost" data-share-card="photos">${icon('share', 18)} Share a month as a card</button></div>`;
+}
 function renderHistory() {
+  if (histDay) { renderHistoryDay(histDay); return; }
   document.getElementById('screen-title').textContent = 'History';
   const e = DB.entries();
   const dates = Object.keys(e).sort().reverse();
+  const tabs = mediaSupported() ? `<div class="seg-row hist-tabs">
+    <button class="seg-btn ${histTab === 'days' ? 'on' : ''}" data-hist-tab="days">Days</button>
+    <button class="seg-btn ${histTab === 'photos' ? 'on' : ''}" data-hist-tab="photos">Photos</button></div>` : '';
+  if (histTab === 'photos' && mediaSupported()) {
+    let n = 0; _media.forEach(r => { if (r.kind === 'photo' && r.ctx === 'log') n++; });   // what the grid shows
+    document.getElementById('screen-sub').textContent = _mediaReady ? `${n} photo${n === 1 ? '' : 's'}` : '';
+    document.getElementById('s-history').innerHTML = tabs + historyPhotosHTML();
+    return;
+  }
   document.getElementById('screen-sub').textContent = `${dates.length} entries`;
-  if (!dates.length) { document.getElementById('s-history').innerHTML = '<div class="empty">No entries yet. Log your first day on the Log tab.</div>'; return; }
+  if (!dates.length) { document.getElementById('s-history').innerHTML = tabs + '<div class="empty">No entries yet. Log your first day on the Log tab.</div>'; return; }
   const items = dates.map(d => {
     const en = e[d];
     const hc = en.habits ? Object.values(en.habits).filter(Boolean).length : 0;
-    return `<div class="hist-item" data-open="${d}">
+    return `<div class="hist-item" data-hday="${d}" role="button" tabindex="0">
       <div><div class="hist-date">${prettyDate(d)}</div>
         <div class="hist-meta">${en.journal ? escapeHtml(en.journal.slice(0,46)) + (en.journal.length>46?'…':'') : '—'}</div></div>
       <div class="hist-moods"><span class="pill">😊 ${en.mood||'–'}</span><span class="pill">⚡ ${en.energy||'–'}</span><span class="pill">✅ ${hc}/${HABITS.length}</span>${(() => { const c = mediaDayCount(d); return c.p + c.v ? `<span class="pill">${c.p ? '📷 ' + c.p : ''}${c.p && c.v ? ' ' : ''}${c.v ? '🎙 ' + c.v : ''}</span>` : ''; })()}</div>
+      <span class="hist-go" aria-hidden="true">›</span>
     </div>`;
   }).join('');
-  document.getElementById('s-history').innerHTML = sampleBannerHTML('these days') + `<div class="card">${items}</div>`;
+  document.getElementById('s-history').innerHTML = tabs + sampleBannerHTML('these days') + `<div class="card">${items}</div>`;
 }
 document.addEventListener('click', (ev) => {
-  const it = ev.target.closest('[data-open]');
-  if (it) { logDate = it.dataset.open; show('today'); }
+  const ht = ev.target.closest && ev.target.closest('[data-hist-tab]');
+  if (ht) { histTab = ht.dataset.histTab; renderHistory(); window.scrollTo(0, 0); }
+});
+/* ---------- History ▸ one day, read-only ----------
+   A History row used to drop you straight into the Log editor for that day: a form, with
+   every empty field showing, when what you wanted was to look back at the day. This page
+   shows what the day holds and nothing it does not. "Edit" opens the Log for that day, and
+   Back or Done there brings you back here. */
+let histDay = null, _histScroll = 0, _editFromHist = null;
+function longDate(d) {
+  try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return d; }
+}
+function weekdayLong(d) {
+  try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long' }); } catch (e) { return ''; }
+}
+/* "Yesterday", "3 weeks ago". Pure, so it is tested. */
+function relDay(d, today) {
+  const n = Math.round((new Date((today || todayStr()) + 'T12:00:00') - new Date(d + 'T12:00:00')) / 86400000);
+  if (n === 0) return 'Today';
+  if (n === 1) return 'Yesterday';
+  if (n < 0) return n === -1 ? 'Tomorrow' : 'In ' + (-n) + ' days';
+  if (n < 14) return n + ' days ago';
+  if (n < 61) return Math.round(n / 7) + ' weeks ago';
+  if (n < 335) return Math.round(n / 30.44) + ' months ago';
+  const y = Math.round(n / 365.25);
+  return y <= 1 ? 'A year ago' : y + ' years ago';
+}
+function moodFace(m) { m = +m; return !m ? '' : m <= 2 ? '😣' : m <= 4 ? '😕' : m <= 6 ? '😐' : m <= 8 ? '🙂' : '😄'; }
+function fmtHours(h) {
+  h = +h; if (!(h > 0)) return '';
+  const t = Math.round(h * 60), hh = Math.floor(t / 60), mm = t % 60;
+  return hh ? hh + 'h' + (mm ? ' ' + mm + 'm' : '') : mm + 'm';
+}
+/* The days History lists, oldest first — the ‹ › arrows step through these. */
+function histDays() { return Object.keys(DB.entries()).sort(); }
+function histNeighbours(d) {
+  const all = histDays();
+  let older = null, newer = null;
+  for (const x of all) { if (x < d) older = x; else if (x > d && !newer) newer = x; }
+  return { older, newer };
+}
+/* Journal text with its #tags picked out. Escaped first, so a tag can never carry markup. */
+function hdText(s) { return escapeHtml(String(s || '')).replace(/#([a-z0-9_]+)/gi, '<span class="hd-tag">#$1</span>'); }
+function historyDayHTML(d) {
+  const en = DB.entry(d) || null;
+  const has = v => v != null && v !== '' && !(typeof v === 'number' && isNaN(v));
+  const mood = en && has(en.mood) ? +en.mood : null, energy = en && has(en.energy) ? +en.energy : null;
+  const hue = mood != null ? Math.round((mood - 1) / 9 * 120) : 228;
+  const nb = histNeighbours(d);
+  const sec = (ico, title, body, hint) => body ? `<div class="card hd-sec"><h2 class="h2-icon">${hicon(ico)}<span>${title}</span>${hint ? ` <span class="hint">${hint}</span>` : ''}</h2>${body}</div>` : '';
+
+  // ---- hero: the date, how the day felt, and the way into editing it ----
+  const allWords = Object.values(MM_QUAD).reduce((a, q) => a.concat(q.words.map(w => w.toLowerCase())), []);
+  const tags = extractTags(en && en.journal);
+  const words = tags.filter(t => allWords.includes(t.slice(1)));
+  const meter = (lbl, v) => v == null ? '' : `<div class="hd-m"><span class="hd-ml">${lbl}</span><b>${v}</b><span class="hd-mbar"><i style="width:${Math.max(0, Math.min(10, v)) * 10}%"></i></span></div>`;
+  const hero = `<div class="hd-hero" style="--hd-h:${hue}">
+    <div class="hd-top">
+      <div class="hd-face" aria-hidden="true">${mood != null ? moodFace(mood) : `<span class="hd-dnum">${+d.slice(8)}</span>`}</div>
+      <div class="hd-when"><div class="hd-wd">${escapeHtml(weekdayLong(d))}</div><div class="hd-date">${escapeHtml(longDate(d))}</div><div class="hd-rel">${escapeHtml(relDay(d))}</div></div>
+      <button class="hd-edit" data-hday-edit="${d}" aria-label="Edit this day">${icon('pencil', 16)}<span>Edit</span></button>
+    </div>
+    ${mood != null || energy != null ? `<div class="hd-ms">${meter('Mood', mood)}${meter('Energy', energy)}</div>` : ''}
+    ${mood != null && energy != null ? `<div class="hd-quad">${escapeHtml(MM_QUAD[mmQuad(mood, energy)].label)}${words.length ? ' · ' + words.map(w => `<span class="hd-word">${escapeHtml(w.slice(1, 2).toUpperCase() + w.slice(2))}</span>`).join(' ') : ''}</div>` : ''}
+  </div>`;
+
+  // ---- the numbers, as tiles; only the ones this day has ----
+  const tiles = [];
+  const tile = (ico, val, lbl, sub) => tiles.push(`<div class="hd-tile"><span class="hd-ti">${icon(ico, 17)}</span><b>${val}</b><span class="hd-tl2">${lbl}</span>${sub ? `<span class="hd-ts">${sub}</span>` : ''}</div>`);
+  if (en && +en.sleepHours > 0) tile('moon', fmtHours(en.sleepHours), 'sleep', en.bedTime && en.wakeTime ? escapeHtml(en.bedTime + '–' + en.wakeTime) : '');
+  if (en && +en.deepWorkHours > 0) tile('target', fmtHours(en.deepWorkHours), 'deep work');
+  const tc = taskCounts(d);
+  if (tc.done) tile('check', tc.done + (tc.planned ? '/' + tc.planned : ''), 'tasks done');
+  const hb = HABITS.map(h => ({ h, st: hVal(en, h.key) }));
+  const hDone = hb.filter(x => x.st === H_DONE).length;
+  if (en && HABITS.length) tile('star', hDone + '/' + HABITS.length, 'checklist');
+  const hl = healthFor(d) || {};
+  if (+hl.steps > 0) tile('trending', Math.round(hl.steps).toLocaleString(), 'steps', +hl.distanceKm > 0 ? (+hl.distanceKm).toFixed(1) + ' km' : '');
+  if (+hl.screenMin > 0) tile('phone', fmtHours(hl.screenMin / 60), 'screen time');
+  const gd = DB.gym()[d];
+  const exDone = gd && gd.done ? Object.keys(gd.done).filter(k => gd.done[k]) : [];
+  if (exDone.length) tile('dumbbell', exDone.length, exDone.length === 1 ? 'exercise' : 'exercises');
+  const tx = finTx().filter(t => t.d === d && t.dir !== 'xfer');
+  const out = tx.filter(t => t.dir === 'out').reduce((s, t) => s + (+t.a || 0), 0);
+  if (out) tile('wallet', finFmt(out, { noPaise: true }), 'spent');
+  const tilesHTML = tiles.length ? `<div class="hd-tiles${tiles.length === 2 || tiles.length === 4 ? ' c2' : tiles.length === 1 ? ' c1' : ''}">${tiles.join('')}</div>` : '';
+
+  // ---- reflection: wins, the improvement, the journal, the Sunday review ----
+  const qa = (lbl, v, cls) => has(v) && String(v).trim() ? `<div class="hd-qa ${cls || ''}"><div class="hd-ql">${escapeHtml(stripLeadEmoji(lbl).replace(/\s*\p{Extended_Pictographic}\uFE0F?\s*$/u, ''))}</div><div class="hd-q">${hdText(v)}</div></div>` : '';
+  let refl = '';
+  if (en) {
+    coreCfg().filter(f => f.type === 'text').forEach(f => { refl += qa(f.label, en[f.key]); });
+    if (has(en.journal) && String(en.journal).trim()) refl += `<div class="hd-qa hd-journal"><div class="hd-ql">Journal</div><div class="hd-q">${hdText(en.journal)}</div></div>`;
+    refl += qa('Wins this week', en.weekWins) + qa('Focus for next week', en.weekFocus);
+  }
+
+  // ---- photos & voice ----
+  const items = mediaList('log', d);
+  const photos = items.filter(r => r.kind === 'photo'), voices = items.filter(r => r.kind === 'voice');
+  const pics = photos.length ? `<div class="hd-photos" data-mset="day">${photos.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo${r.caption ? ': ' + escapeHtml(r.caption) : ''}">
+      <img src="${mediaUrl(r, 'f')}" alt="" loading="lazy" decoding="async">${r.caption ? `<span class="hd-cap">${escapeHtml(r.caption)}</span>` : ''}</button>`).join('')}</div>` : '';
+  const vl = voices.length ? `<div class="vlist">${voices.map(r => voiceRowHTML(r, false)).join('')}</div>` : '';
+
+  // ---- checklist: done first, then skipped, then missed ----
+  const order = { [H_DONE]: 0, [H_SKIP]: 1, [H_MISS]: 2 };
+  const habs = en && HABITS.length ? `<div class="hd-habs">${hb.slice().sort((a, b) => order[a.st] - order[b.st]).map(({ h, st }) => {
+      const g = goalFor(h.key), raw = en.habits ? en.habits[h.key] : undefined;
+      const qty = g && raw != null ? ` <b>${typeof raw === 'number' ? raw : g.n}${g.unit ? ' ' + escapeHtml(g.unit) : ''}</b>` : '';
+      return `<span class="hd-hab ${st}" style="--hc:${escapeHtml(h.color || 'var(--accent)')}"><span class="hd-hk">${st === H_DONE ? '✓' : st === H_SKIP ? '⤳' : ''}</span>${escapeHtml(h.label)}${qty}</span>`;
+    }).join('')}</div>` : '';
+
+  // ---- where the time went ----
+  const clips = segsForDay(d);
+  let timeHTML = '';
+  if (clips.length) {
+    const d0 = new Date(d + 'T00:00:00').getTime();
+    const by = {};
+    clips.forEach(({ seg, a, b }) => { by[seg.act] = (by[seg.act] || 0) + (b - a); });
+    const acts = Object.keys(by).map(k => ({ act: actById(k), ms: by[k] })).sort((x, y) => y.ms - x.ms);
+    const tot = acts.reduce((s, x) => s + x.ms, 0);
+    timeHTML = `<div class="hd-tlbar">${clips.map(({ seg, a, b }) => `<i style="left:${((a - d0) / 864e5 * 100).toFixed(2)}%;width:${Math.max(0.4, (b - a) / 864e5 * 100).toFixed(2)}%;background:${actById(seg.act).color}"></i>`).join('')}</div>
+      <div class="hd-tlax"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+      ${acts.slice(0, 6).map(x => `<div class="hd-act"><span class="hd-adot" style="background:${x.act.color}"></span><span class="hd-an">${escapeHtml(x.act.emoji || '')} ${escapeHtml(x.act.name)}</span><span class="hd-ab"><i style="width:${(x.ms / acts[0].ms * 100).toFixed(1)}%;background:${x.act.color}"></i></span><b>${fmtDur(x.ms, true)}</b></div>`).join('')}
+      ${acts.length > 6 ? `<div class="hint">and ${acts.length - 6} more · ${fmtDur(tot, true)} tracked in all</div>` : ''}`;
+  }
+
+  // ---- workout, done & planned, money, notes ----
+  const gym = exDone.length ? exDone.map(k => { const id = k.split('/').pop(), lg = gd.log && gd.log[k];
+    return `<div class="hd-li">${icon('check', 16)}<span>${escapeHtml(exName(id))}</span>${lg ? `<small>${escapeHtml(lg)}</small>` : ''}</div>`; }).join('') : '';
+  const doneTasks = DB.tasks().filter(t => t.done && t.doneDate === d);
+  const evs = eventsOn(d);
+  const plan = doneTasks.map(t => `<div class="hd-li">${icon('check', 16)}<span>${escapeHtml(t.text)}</span></div>`).join('')
+    + evs.map(x => `<div class="hd-li hd-ev"><span class="hd-evt">${escapeHtml(x.time || 'all day')}</span><span>${escapeHtml(x.label)}</span></div>`).join('');
+  const money = tx.length ? tx.map(t => { const cat = finCat(t.c);
+      return `<div class="hd-li hd-tx${t.dir === 'in' ? ' hd-in' : ''}"><span class="hd-txi">${escapeHtml(cat.ico)}</span><span>${escapeHtml(t.n || cat.name)}</span><b>${t.dir === 'in' ? '+' : '−'}${escapeHtml(finFmt(+t.a || 0, { noPaise: true }).replace('−', ''))}</b></div>`; }).join('') : '';
+  const notes = DB.notes().filter(n => n.created === d);
+  const notesHTML = notes.map(n => { const c = mediaList('note:' + n.id).length;
+    return `<div class="hd-note">${n.text ? hdText(n.text) : '<span class="hint">(no text)</span>'}${c ? `<span class="hd-nm">${icon('camera', 14)} ${c}</span>` : ''}</div>`; }).join('');
+
+  // ---- the optional deep log: only the fields that hold something ----
+  const deep = en ? DEEP_SECTIONS.map(s => {
+    const rows = [];
+    (s.scales || []).forEach(f => { if (has(en[f.key])) rows.push(`<div class="hd-kv"><span>${escapeHtml(f.label)}</span><span class="hd-mbar"><i style="width:${Math.max(0, Math.min(10, +en[f.key])) * 10}%"></i></span><b>${escapeHtml(String(en[f.key]))}</b></div>`); });
+    (s.nums || []).forEach(f => { if (has(en[f.key])) rows.push(`<div class="hd-kv"><span>${escapeHtml(f.label)}</span><span></span><b>${escapeHtml(String(en[f.key]))}</b></div>`); });
+    if (s.checks) { const sel = en[s.checks.key] || {}; const on = Object.keys(sel).filter(k => sel[k]);
+      if (on.length) rows.push(`<div class="hd-chips">${on.map(o => `<span class="hd-chip">${escapeHtml(o)}</span>`).join('')}</div>`); }
+    (s.texts || []).forEach(f => { if (has(en[f.key]) && String(en[f.key]).trim()) rows.push(`<div class="hd-qa"><div class="hd-ql">${escapeHtml(f.label)}</div><div class="hd-q">${hdText(en[f.key])}</div></div>`); });
+    return rows.length ? `<div class="hd-deep"><h3>${escapeHtml(stripLeadEmoji(s.title))}</h3>${rows.join('')}</div>` : '';
+  }).join('') : '';
+
+  const nothing = !en && !items.length && !clips.length && !exDone.length && !plan && !money && !notesHTML;
+  return `<div class="hd-nav">
+      <button class="back-btn" data-hday-back>← All days</button>
+      <span class="hd-step">
+        <button class="hd-arrow" ${nb.older ? `data-hday-go="${nb.older}"` : 'disabled'} aria-label="Older day">${icon('chevL', 20)}</button>
+        <button class="hd-arrow" ${nb.newer ? `data-hday-go="${nb.newer}"` : 'disabled'} aria-label="Newer day">${icon('chevR', 20)}</button>
+      </span>
+    </div>
+    ${hero}
+    ${nothing ? `<div class="card"><div class="empty">Nothing was logged on this day.</div></div>` : ''}
+    ${tilesHTML}
+    ${sec('book', 'Reflection', refl)}
+    ${sec('camera', 'Photos &amp; voice', pics + vl, mediaCountText({ p: photos.length, v: voices.length }))}
+    ${sec('check', 'Checklist', habs, en && HABITS.length ? hDone + ' of ' + HABITS.length + ' done' : '')}
+    ${sec('clock', 'Where the time went', timeHTML)}
+    ${sec('dumbbell', 'Workout', gym)}
+    ${sec('calendar', 'Done &amp; planned', plan)}
+    ${sec('wallet', 'Money', money, out ? finFmt(out, { noPaise: true }) + ' out' : '')}
+    ${sec('note', 'Notes from this day', notesHTML)}
+    ${sec('layers', 'Deep log', deep)}
+    <div class="hd-foot"><button class="btn btn-primary" data-hday-edit="${d}">${icon('pencil', 18)} ${en ? 'Edit this day' : 'Log this day'}</button></div>`;
+}
+function renderHistoryDay(d) {
+  document.getElementById('screen-title').textContent = prettyDate(d);
+  document.getElementById('screen-sub').textContent = relDay(d) + ' · History';
+  document.getElementById('s-history').innerHTML = historyDayHTML(d);
+  voicePaint();
+}
+/* The day page has no media slot of its own, so a photo deleted or captioned in the viewer
+   redraws the page, in place. */
+function histDayRefresh() {
+  const sc = document.getElementById('s-history');
+  if (!histDay || !sc || !sc.classList.contains('on')) return;
+  const y = window.scrollY; renderHistoryDay(histDay); window.scrollTo(0, y);
+}
+function histDayOpen(d) {
+  if (!histDay) _histScroll = window.scrollY || 0;    // the list's place, for coming back to it
+  histDay = d; histTab = 'days';
+  if (document.getElementById('s-history').classList.contains('on')) renderHistory(); else show('history');
+  window.scrollTo(0, 0);
+}
+function histDayClose() {
+  histDay = null; renderHistory();
+  window.scrollTo(0, _histScroll);
+}
+/* Leaving the Log after "Edit": flush the debounced autosave first, so the day page shows
+   the change that was typed a moment ago rather than the one before it. */
+function histReturnFromEdit() {
+  const d = _editFromHist; _editFromHist = null;
+  if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; saveDraftNow(logDate, draft); }
+  histDay = d; show('history');
+}
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest) return;
+  const it = ev.target.closest('[data-hday]');
+  if (it) { histDayOpen(it.dataset.hday); return; }
+  const go = ev.target.closest('[data-hday-go]');
+  if (go) { histDay = go.dataset.hdayGo; renderHistory(); window.scrollTo(0, 0); return; }
+  if (ev.target.closest('[data-hday-back]')) { histDayClose(); return; }
+  const ed = ev.target.closest('[data-hday-edit]');
+  if (ed) { const d = ed.dataset.hdayEdit; logDate = d; show('today'); _editFromHist = d; }
 });
 
 /* ============================================================
@@ -4727,7 +5035,7 @@ function cfgSectionHTML(page) {
       <div class="at-row" style="margin-top:12px">
         <div class="at-txt"><div class="at-lbl">📳 Vibrate with the alarm</div>
           <div class="at-sub">turn off if you only want sound</div></div>
-        <button class="at-tog ${cached.vibrate === false ? '' : 'on'}" data-snd-vib><span class="at-knob"></span></button>
+        <button class="at-tog ${cached.vibrate === false ? '' : 'on'}" ${togAria(cached.vibrate !== false, 'Vibrate with the alarm')} data-snd-vib><span class="at-knob"></span></button>
       </div>
       <button class="btn btn-ghost btn-sm" id="snd-reset" style="margin-top:12px">↺ Back to the phone's default alarm</button>
       <div class="hint" style="margin-top:10px">Picks from every alarm tone already on your phone, plus your own audio files — nothing extra to download. The same tone is used whether the full-screen alarm opens or it rings as a notification.</div>
@@ -5577,10 +5885,134 @@ document.addEventListener('click', (ev) => {
   if (ed) { const wrote10 = DB.saveEvents(DB.events().filter(x => x.id !== ed.dataset.evDel)); renderCal(); setupReminders(); savedToast(wrote10, 'Event deleted'); return; }
 });
 
+/* ---------- Settings ▸ Storage: what Daylog keeps on this phone ----------
+   Text (localStorage) is counted in characters, which is close to its size on disk. Photos
+   and voice notes are counted by their stored bytes, and "App files" is the offline copy the
+   service worker keeps. Android's App info shows a bigger number than the total, because it
+   also counts the app itself and the WebView's own temporary files. The page says so rather
+   than pretend to match it. */
+const STORE_GROUPS = [
+  { k: 'logs',   l: 'Daily logs',           c: '#fbbf24', keys: ['dp.entries'] },
+  { k: 'health', l: 'Health & screen time', c: '#f87171', keys: ['dp.health'] },
+  { k: 'time',   l: 'Time tracking',        c: '#a78bfa', keys: ['dp.timelog', 'dp.timeacts', 'dp.timebox', 'dp.pomo'] },
+  { k: 'money',  l: 'Money',                c: '#34d399', pre: 'dp.fin' },
+  { k: 'notes',  l: 'Notes, tasks & plans', c: '#f472b6', keys: ['dp.notes', 'dp.tasks', 'dp.plans', 'dp.projects', 'dp.docs', 'dp.events', 'dp.reminders'] },
+  { k: 'gym',    l: 'Workouts',             c: '#fb923c', keys: ['dp.gym', 'dp.exercises'] },
+  { k: 'other',  l: 'Settings & other',     c: '#94a3b8' },
+];
+const TEXT_LIMIT_CHARS = 5 * 1048576;   // Chrome and Android WebView: 10 MiB of UTF-16 per site
+function storageText() {
+  const by = {}; let chars = 0;
+  STORE_GROUPS.forEach(g => { by[g.k] = 0; });
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i); if (k == null) continue;
+    const n = k.length + (localStorage.getItem(k) || '').length;
+    chars += n;
+    const grp = STORE_GROUPS.find(g => (g.keys && g.keys.includes(k)) || (g.pre && k.indexOf(g.pre) === 0)) || STORE_GROUPS[STORE_GROUPS.length - 1];
+    by[grp.k] += n;
+  }
+  return { by, chars };
+}
+let _stCache = null, _stMeasuring = false;   // bytes of the offline copy; null until measured
+async function storageCacheBytes() {
+  if (typeof caches === 'undefined') return null;
+  try {
+    let n = 0;
+    for (const k of await caches.keys()) {
+      const c = await caches.open(k);
+      for (const rq of await c.keys()) { const r = await c.match(rq); if (r) n += (await r.blob()).size; }
+    }
+    return n;
+  } catch (e) { return null; }
+}
+async function storageMeasure() {
+  if (_stCache != null || _stMeasuring) return;
+  _stMeasuring = true;
+  const n = await storageCacheBytes();
+  _stMeasuring = false;
+  _stCache = n == null ? -1 : n;               // -1: cannot be measured here; the row is left out
+  const card = document.getElementById('st-card');
+  if (card) card.outerHTML = storageCardHTML();
+}
+/* Every row, biggest first. Pure apart from what it reads, so the tests drive it. */
+function storageRows() {
+  const t = storageText();
+  const rows = STORE_GROUPS.map(g => ({ k: g.k, l: g.l, c: g.c, bytes: t.by[g.k], sub: '' }));
+  const sub = (k, s) => { const r = rows.find(x => x.k === k); if (r) r.sub = s; };
+  const days = Object.keys(DB.entries()).length; if (days) sub('logs', days + ' day' + (days === 1 ? '' : 's'));
+  const tx = finTx().length; if (tx) sub('money', tx + ' record' + (tx === 1 ? '' : 's'));
+  const tb = DB.timelog().length; if (tb) sub('time', tb + ' block' + (tb === 1 ? '' : 's'));
+  let pb = 0, pn = 0, vb = 0, vn = 0, vms = 0;
+  _media.forEach(r => { if (r.kind === 'photo') { pn++; pb += r.size || 0; } else { vn++; vb += r.size || 0; vms += r.dur || 0; } });
+  rows.push({ k: 'photos', l: 'Photos', c: '#6d8cff', bytes: pb, sub: pn ? pn + ' photo' + (pn === 1 ? '' : 's') : '' });
+  rows.push({ k: 'voice', l: 'Voice notes', c: '#4ad6c0', bytes: vb, sub: vn ? vn + ' note' + (vn === 1 ? '' : 's') + ' · ' + fmtClipLen(vms) : '' });
+  if (_stCache > 0) rows.push({ k: 'app', l: 'App files', c: '#64748b', bytes: _stCache, sub: 'the offline copy of Daylog' });
+  return { rows: rows.filter(r => r.bytes > 0).sort((a, b) => b.bytes - a.bytes), chars: t.chars };
+}
+function storageCardHTML() {
+  const { rows, chars } = storageRows();
+  const total = rows.reduce((s, r) => s + r.bytes, 0) || 1;
+  const pct = Math.min(100, Math.round(chars / TEXT_LIMIT_CHARS * 100));
+  return `<div class="card st-card" id="st-card">
+    <div class="st-total"><b>${fmtBytes(rows.reduce((s, r) => s + r.bytes, 0))}</b><span>Daylog's data on this phone</span></div>
+    <div class="st-bar" role="img" aria-label="${escapeHtml(rows.map(r => r.l + ' ' + fmtBytes(r.bytes)).join(', '))}">${rows.map(r =>
+      `<i style="width:${Math.max(0.8, r.bytes / total * 100).toFixed(2)}%;background:${r.c}"></i>`).join('')}</div>
+    <div class="st-rows">${rows.map(r => `<div class="st-row" data-st="${r.k}">
+      <span class="st-dot" style="background:${r.c}"></span>
+      <span class="st-l">${escapeHtml(r.l)}${r.sub ? `<small>${escapeHtml(r.sub)}</small>` : ''}</span>
+      <span class="st-v">${fmtBytes(r.bytes)}</span></div>`).join('')}</div>
+    ${_stCache == null ? '<div class="hint st-wait">Measuring app files…</div>' : ''}
+    <div class="st-text${pct >= 70 ? ' st-hot' : ''}">
+      <div class="st-text-h"><span>Text space</span><span>${pct || !chars ? pct + '%' : 'under 1%'} of about 5 MB</span></div>
+      <div class="st-meter"><i style="width:${Math.max(1, pct)}%"></i></div>
+      <div class="hint">Logs, notes, money and settings share this browser limit${pct >= 70 ? '. When it is full, new entries cannot be saved. Export a backup now' : ''}. Photos and voice notes are kept separately and do not count toward it.</div>
+    </div>
+  </div>`;
+}
+function storagePageHTML() {
+  const ns = mediaShrinkCount();
+  return storageCardHTML() + (ns ? `<div class="card" id="st-shrink-card">
+      <h2 class="h2-icon">${hicon('image')}<span>Shrink older photos</span></h2>
+      <div class="hint" style="margin-bottom:10px">${ns === 1 ? 'One photo was' : ns + ' photos were'} saved before Daylog compressed photos this well.
+        Shrinking re-saves ${ns === 1 ? 'it' : 'them'} at the size new photos use: they look the same on your phone's screen and usually take less than half the space. It runs on this phone.</div>
+      <button class="btn btn-primary" id="st-shrink">Shrink ${ns} photo${ns === 1 ? '' : 's'}</button>
+    </div>` : '') + `
+    <div class="hint st-note">New photos are saved small (usually 100–300 KB each) and voice notes at about 180 KB a minute.
+      Android's <b>Settings ▸ Apps ▸ Daylog</b> shows a bigger number than this page, because it also counts the app itself and its temporary files.
+      <b>Clear storage</b> there deletes everything listed above, so export a backup first.</div>`;
+}
+function storageHomeSub() {
+  const { rows } = storageRows();
+  const n = rows.filter(r => r.k !== 'app').reduce((s, r) => s + r.bytes, 0);
+  return fmtBytes(n) + ' on this phone' + (mediaShrinkCount() ? ' · photos can be shrunk' : '');
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('#st-shrink'); if (!b || b.disabled) return;
+  b.disabled = true;
+  const n0 = mediaShrinkCount();
+  b.textContent = `Shrinking 0 of ${n0}…`;
+  const res = await mediaShrinkAll(r => { if (b.isConnected) b.textContent = `Shrinking ${r.done} of ${r.total}…`; });
+  if (res.full) toast('Your phone ran out of space part-way. Free some up, then try again', true);
+  else toast(res.changed ? `Saved ${fmtBytes(res.saved)} · ${res.changed} photo${res.changed === 1 ? '' : 's'} shrunk` : 'They were already as small as they can usefully get');
+  if (settingsPage === 'storage') renderSettingsIfShown();
+});
+
 /* ============================================================
    SCREEN: SETTINGS / MORE
    ============================================================ */
-let settingsPage = null;   // which Settings page is open; null = the grouped home
+let settingsPage = null;
+/* A switch has to SAY it is a switch and whether it is on; a bare button with a sliding dot
+   read to TalkBack as "button", with no state at all. */
+function togAria(on, label) {
+  const l = stripLeadEmoji(String(label || '').replace(/<[^>]*>/g, '')).trim();
+  return `role="switch" aria-checked="${on ? 'true' : 'false'}"${l ? ` aria-label="${escapeHtml(l)}"` : ''}`;
+}
+/* For async callbacks (a network reply, a permission sheet): the person may have left
+   Settings meanwhile, and renderSettings() also rewrites the screen title. */
+function renderSettingsIfShown() {
+  const s = document.getElementById('s-settings');
+  if (s && s.classList.contains('on')) renderSettings();
+}   // which Settings page is open; null = the grouped home
 function renderSettings() {
   const s = DB.settings();
   /* SYNC IS HIDDEN AGAIN (v222) — offered only to users who already connected it.
@@ -5647,7 +6079,7 @@ function renderSettings() {
     tracking: (() => { const at = autoTrackCfg();
       const row = (k, label, sub) => `<div class="at-row ${at.on ? '' : 'at-dim'}">
         <div class="at-txt"><div class="at-lbl">${label}</div>${sub ? `<div class="at-sub">${sub}</div>` : ''}</div>
-        <button class="at-tog ${at[k] ? 'on' : ''}" data-at-toggle="${k}" ${!at.on && k !== 'on' ? 'disabled' : ''}><span class="at-knob"></span></button>
+        <button class="at-tog ${at[k] ? 'on' : ''}" ${togAria(at[k], label)} data-at-toggle="${k}" ${!at.on && k !== 'on' ? 'disabled' : ''}><span class="at-knob"></span></button>
       </div>`;
       return `<div class="card">
       <h2>📈 Auto-tracking <span class="hint">${hcPlugin() ? 'from your phone' : 'needs the Play Store app'}</span></h2>
@@ -5655,7 +6087,7 @@ function renderSettings() {
         ${(hcPlugin() && hcPlugin().requestHealthPermissions) ? '<button class="btn btn-ghost btn-sm" id="hc-connect" style="margin-bottom:10px">❤️ Connect Health Connect</button>' : '<div class="hint">Sensor metrics need the latest Play Store update.</div>'}` : ''}
       <div class="at-row">
         <div class="at-txt"><div class="at-lbl"><b>Auto health tracking</b></div><div class="at-sub">master switch — off = nothing is collected</div></div>
-        <button class="at-tog ${at.on ? 'on' : ''}" data-at-toggle="on"><span class="at-knob"></span></button>
+        <button class="at-tog ${at.on ? 'on' : ''}" ${togAria(at.on, 'Auto health tracking')} data-at-toggle="on"><span class="at-knob"></span></button>
       </div>
       ${row('sleep', '😴 Sleep', 'auto-fills your sleep from the phone')}
       ${row('steps', '👟 Steps & distance', '')}
@@ -5671,12 +6103,12 @@ function renderSettings() {
       const secRow = (id, label, sub) => { const on = !logSecHidden(id);
         return `<div class="at-row">
           <div class="at-txt"><div class="at-lbl">${label}</div>${sub ? `<div class="at-sub">${sub}</div>` : ''}</div>
-          <button class="at-tog ${on ? 'on' : ''}" data-sec-toggle="${id}"><span class="at-knob"></span></button>
+          <button class="at-tog ${on ? 'on' : ''}" ${togAria(on, label)} data-sec-toggle="${id}"><span class="at-knob"></span></button>
         </div>`; };
       const flagRow = (flag, label, sub) => { const on = localStorage.getItem(flag) !== '1';
         return `<div class="at-row">
           <div class="at-txt"><div class="at-lbl">${label}</div>${sub ? `<div class="at-sub">${sub}</div>` : ''}</div>
-          <button class="at-tog ${on ? 'on' : ''}" data-widget-toggle="${flag}"><span class="at-knob"></span></button>
+          <button class="at-tog ${on ? 'on' : ''}" ${togAria(on, label)} data-widget-toggle="${flag}"><span class="at-knob"></span></button>
         </div>`; };
       return `<div class="card">
         <h2>🎛 Log screen widgets <span class="hint">show or hide</span></h2>
@@ -5807,6 +6239,7 @@ function renderSettings() {
     reminders: { t: 'Reminders',         sub: 'Alarms and notifications',            html: C.alarmHealth + C.reminders + C.ntfy },
     tracking:  { t: 'Auto-tracking',     sub: 'Sleep, steps and screen time',        html: C.tracking },
     data:      { t: 'Backup & restore',  sub: 'Keep a copy, move to a new phone',    html: C.backup + C.sync + C.pis },
+    storage:   { t: 'Storage',           sub: 'What Daylog keeps on this phone',     html: settingsPage === 'storage' ? storagePageHTML() : '' },
     wipe:      { t: 'Delete everything', sub: 'Erase all data on this phone',        html: C.wipe },
     feedback:  { t: 'Send feedback',     sub: 'Straight to the person who makes it', html: C.feedback },
   };
@@ -5826,10 +6259,11 @@ function renderSettings() {
       row('id="open-custom"', 'sparkle', 'Customize', 'Tabs, habits, log fields, gym, theme') +
       row('data-set-page="widgets"', 'layers', 'Log screen', 'Show or hide the ring, mood grid and more'))}
     ${group('Reminders &amp; tracking',
-      row('data-set-page="reminders"', 'bell', 'Reminders', nRem ? `${nRem} set` + (nativeShell() ? '' : ' · background alarms') : 'None yet · add a daily nudge') +
-      row('data-set-page="tracking"', 'heart', 'Auto-tracking', at.on ? 'On · sleep, steps, screen time from your phone' : 'Off · nothing is collected'))}
+      row('data-set-page="reminders"', 'bell', 'Reminders', nRem ? `${nRem} set` + (!nativeShell() && s.ntfyOn ? ' · background alarms on' : '') : 'None yet · add a daily nudge') +
+      row('data-set-page="tracking"', 'heart', 'Auto-tracking', !hcPlugin() ? 'Needs the Play Store app' : at.on ? 'On · sleep, steps, screen time from your phone' : 'Off · nothing is collected'))}
     ${group('Your data',
       row('data-set-page="data"', 'download', 'Backup &amp; restore', lastD < 0 ? 'No backup yet · do this once' : lastD === 0 ? 'Last backup today' : `Last backup ${lastD} day${lastD === 1 ? '' : 's'} ago`, lastD < 0 || lastD > 7 ? 'set-warn' : '') +
+      row('data-set-page="storage"', 'hardDrive', 'Storage', storageHomeSub()) +
       row('id="open-report"', 'note', 'Download report (PDF)', 'Your stats as a printable report') +
       row('data-set-page="wipe"', 'trash', 'Delete everything', 'Erase all data on this phone', 'set-danger'))}
     ${group('Help',
@@ -5837,8 +6271,11 @@ function renderSettings() {
       `<a class="set-row" href="guide.html"><span class="set-ico">${icon('book', 21)}</span>
         <span class="set-txt"><span class="set-lbl">How to use Daylog</span><span class="set-sub">A quick illustrated guide</span></span><span class="set-go" aria-hidden="true">›</span></a>` +
       row('data-set-page="feedback"', 'message', 'Send feedback', 'Something broken or missing? Tell me'))}
-    ${tipPlugin() ? group('Support', row('id="open-tip"', 'heart', 'Support Daylog', 'An optional tip · unlocks nothing', 'set-tip')) : ''}
+    ${group('Support',
+      row('id="open-invite"', 'share', 'Tell a friend', 'A card or a link · how people find Daylog') +
+      (tipPlugin() ? row('id="open-tip"', 'heart', 'Support Daylog', 'An optional tip · unlocks nothing', 'set-tip') : ''))}
     <p class="set-about">Daylog ${APP_VERSION} · Your data stays on this phone${s.syncUrl ? ' and your Google Sheet' : ''} · <a href="privacy.html" target="_blank" rel="noopener">Privacy policy</a></p>`;
+  if (settingsPage === 'storage') storageMeasure();
 }
 document.addEventListener('click', async (ev) => {
   const s = DB.settings();
@@ -5948,7 +6385,7 @@ document.addEventListener('click', async (ev) => {
   if (ev.target.closest('#open-report')) { downloadReport(); return; }
   const sct = ev.target.closest('[data-sec-toggle]');
   if (sct) { const id = sct.dataset.secToggle; const wasOn = !logSecHidden(id);
-    setLogSecHidden(id, wasOn); sct.classList.toggle('on', !wasOn);
+    setLogSecHidden(id, wasOn); sct.classList.toggle('on', !wasOn); sct.setAttribute('aria-checked', !wasOn ? 'true' : 'false');
     toast(wasOn ? 'Hidden' : 'Switched back on'); return; }
   const lsh = ev.target.closest('[data-logsec-hide]');
   if (lsh) { const id = lsh.dataset.logsecHide;
@@ -5959,7 +6396,7 @@ document.addEventListener('click', async (ev) => {
   if (wt) { const flag = wt.dataset.widgetToggle;
     const wasOn = localStorage.getItem(flag) !== '1';
     if (wasOn) safeSet(flag, '1'); else localStorage.removeItem(flag);
-    wt.classList.toggle('on', !wasOn);
+    wt.classList.toggle('on', !wasOn); wt.setAttribute('aria-checked', !wasOn ? 'true' : 'false');
     if (flag === 'dp.hapticsOff' && wasOn === false) buzz(18);
     if (flag === 'dp.nudgeOff') {
       /* An off switch has to take effect NOW. scheduleInactivityReminder only runs on save,
@@ -6001,8 +6438,12 @@ document.addEventListener('click', async (ev) => {
     const n = wipeEverything();
     const p = mediaTotals();
     toast(n + ' items' + (p.photos + p.voice ? ` and ${p.photos + p.voice} photos/voice notes` : '') + ' erased. Daylog is empty.');
-    // Reload only once the photo database is really gone, or it survives the "delete everything".
-    Promise.all([mediaWipe(), new Promise(r => setTimeout(r, 900))]).then(() => location.reload());
+    // The photo database must really go too. A flag survives the reload so a delete that was
+    // blocked or slow is finished at the next start; the time limit means the reload always comes.
+    try { localStorage.setItem('dp.mediaWipe', '1'); } catch (e) {}
+    const wiped = mediaWipe().then(ok => { if (ok) localStorage.removeItem('dp.mediaWipe'); });
+    Promise.all([Promise.race([wiped, new Promise(r => setTimeout(r, 5000))]), new Promise(r => setTimeout(r, 900))])
+      .then(() => location.reload());
     return;
   }
   if (ev.target.id === 'export') exportData();
@@ -6012,8 +6453,8 @@ document.addEventListener('click', async (ev) => {
     const raw = (document.getElementById('set-restore-url').value || '').trim();
     toast('Connecting…');
     syncLinkRestore(raw, (status, days) => {
-      if (status === 'restored') { renderSettings(); refreshStreak(); toast(`Restored ${days} day${days === 1 ? '' : 's'} ✅`); }
-      else if (status === 'empty') { renderSettings(); toast('Connected, but the sheet has no data to restore yet', true); }
+      if (status === 'restored') { renderSettingsIfShown(); refreshStreak(); toast(`Restored ${days} day${days === 1 ? '' : 's'} ✅`); }
+      else if (status === 'empty') { renderSettingsIfShown(); toast('Connected, but the sheet has no data to restore yet', true); }
       else if (status === 'bad-url') toast('That does not look like a sync link — it ends in /exec', true);
       else toast('Could not reach that link — check it and try again', true);
     });
@@ -6206,13 +6647,20 @@ async function sendFeedback(text, contact) {
    A record:  { id, kind: 'photo'|'voice', mime, blob, thumb?, day: 'YYYY-MM-DD',
                 ctx: 'log' | 'note:<noteId>', ts, w?, h?, dur?, size, caption? }
 
-   Photos are re-encoded on the phone (longest edge 1600px, JPEG): a 12 MP camera shot is
-   4-6 MB and would fill a cheap phone in a few hundred days; this is ~300 KB and still sharp
-   full-screen. Re-encoding also drops the EXIF block, so a photo's GPS location never sits
-   in the app or a backup file.
+   Photos are re-encoded on the phone (longest edge 1280px, WebP where the phone can write
+   it): a 12 MP camera shot is 4-6 MB and would fill a cheap phone in a few hundred days. On
+   six real 12 MP photos this averaged 181 KB with its thumbnail (113-282), still sharp
+   full-screen on a 1080p phone. v251 stored 1600px JPEGs averaging 407 KB for the same
+   photos; Settings ▸ Storage can shrink those (mediaShrinkAll). 1440px at q0.74 was also
+   measured, at 223 KB; lower quality at that size bought little. Re-encoding also drops the EXIF block, so a photo's GPS location
+   never sits in the app or a backup file.
    ============================================================ */
 const MEDIA_DB = 'daylog-media';
-const MEDIA_MAX_EDGE = 1600, MEDIA_THUMB_EDGE = 360, MEDIA_JPEG_Q = 0.82;
+const MEDIA_MAX_EDGE = 1280, MEDIA_THUMB_EDGE = 320, MEDIA_Q = 0.7, MEDIA_THUMB_Q = 0.6;
+const MEDIA_ENC = 2;                           // encoder generation stored on each photo (v252)
+/* Opus at 24 kbps mono is clear speech — about 180 KB a minute. v251 used 32 kbps, and a
+   phone's stereo mic doubled it for a second channel that carried the same voice. */
+const VOICE_BPS = 24000;
 const VOICE_MAX_MS = 10 * 60 * 1000;          // a voice NOTE; ten minutes then it saves itself
 const VOICE_MIN_MS = 700;                      // shorter than this is a mis-tap, not a note
 let _mediaDbP = null;
@@ -6265,10 +6713,14 @@ async function mediaLoad() {
   if (!mediaSupported()) return;
   try {
     const all = await mediaReadAll();
+    _mediaUrls.forEach(u => URL.revokeObjectURL(u)); _mediaUrls.clear();
     _media.clear(); all.forEach(r => { if (r && r.id) _media.set(r.id, r); });
   } catch (e) { /* stays empty; mediaSlotHTML says it cannot open storage */ }
   _mediaReady = true;
   refreshMediaSlots();
+  mediaAfterNote();
+  // "On this day" renders before IndexedDB answers; redraw just that card if a photo changes it.
+  try { const slot = document.getElementById('otd-slot'); if (slot) slot.innerHTML = throwbackHTML(); } catch (e) {}
 }
 function mediaQuotaMsg(e) {
   return e && /quota/i.test(String(e.name || '') + String(e.message || ''))
@@ -6292,7 +6744,7 @@ async function mediaDelete(ids) {
   if (!ids.length) return true;
   try { await mediaWrite(s => ids.forEach(id => s.delete(id))); }
   catch (e) { toast('Could not delete it — try again', true); return false; }
-  ids.forEach(id => { if (_play && _play.id === id) voiceHalt(); mediaRevoke(id); _media.delete(id); });
+  ids.forEach(id => { if (_play && _play.id === id) voiceHalt(); clearTimeout(_capTimers.get(id)); _capTimers.delete(id); mediaRevoke(id); _media.delete(id); });
   return true;
 }
 function mediaUrl(rec, which) {
@@ -6312,13 +6764,30 @@ function mediaHas(ctx) { for (const r of _media.values()) if (r.ctx === ctx) ret
 /* "Photo note" / "Voice note" on the Notes screen. The note is created only AFTER the media is
    safely written — a cancelled camera or a full disk must not leave an empty note behind. */
 function mediaNewNoteId() { return 'n' + Date.now(); }
-function mediaCommitNote(id) {
-  const ns = DB.notes(); if (ns.some(n => n.id === id)) return;
+function mediaCommitNote(id, text) {
+  const ns = DB.notes(); if (ns.some(n => n.id === id)) return true;
   const inp = document.getElementById('note-input');
-  const text = inp ? inp.value.trim() : '';
-  if (inp) inp.value = '';
+  if (text == null) text = inp ? inp.value.trim() : '';
   ns.unshift({ id, text, color: '', created: todayStr() });
-  DB.saveNotes(ns); syncNotes();
+  // The media is already saved; if the note cannot be, the Notes screen still shows it under
+  // "Unattached" (mediaOrphanCtxs) rather than losing it — but say so.
+  if (DB.saveNotes(ns) === false) { toast('The photo is saved, but the note could not be — phone storage is full', true); return false; }
+  if (inp && inp.value.trim() === text) inp.value = '';
+  syncNotes();
+  return true;
+}
+/* Media whose note no longer exists — deleted on another synced device, replaced by an older
+   backup, or a note save that failed. Never silently dropped: the Notes screen lists them. */
+function mediaOrphanCtxs() {
+  const ids = new Set(DB.notes().map(n => 'note:' + n.id)), out = new Set();
+  _media.forEach(r => { if (r.ctx.indexOf('note:') === 0 && r.ctx !== 'note:new' && !ids.has(r.ctx)) out.add(r.ctx); });
+  return [...out];
+}
+/* Things that must not be cut off by an app-update reload (see the controllerchange handler). */
+let _mediaBusy = 0, _reloadWhenIdle = false;
+function mediaBusyNow() { return !!(_rec || _recStarting || _mediaBusy); }
+function mediaIdleCheck() {
+  if (_reloadWhenIdle && !mediaBusyNow()) { _reloadWhenIdle = false; toast('Daylog updated — reloading'); setTimeout(() => location.reload(), 1500); }
 }
 function mediaAfterNote() {
   const sc = document.getElementById('s-notes');
@@ -6352,6 +6821,12 @@ async function mediaDecode(file) {
   // createImageBitmap honours the camera's EXIF rotation; without it a portrait shot from
   // many Android cameras lands sideways.
   if (window.createImageBitmap) {
+    /* A 50 MP camera file decodes to ~200 MB of bitmap — enough to kill the WebView on a 3 GB
+       phone. Big files are decoded already shrunk. Only width is given, so the browser keeps
+       the aspect ratio; small files are left alone so they are never upscaled. */
+    if (file.size > 4 * 1048576) {
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image', resizeWidth: 2048, resizeQuality: 'high' }); } catch (e) {}
+    }
     try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) {}
   }
   return new Promise((res, rej) => {
@@ -6361,24 +6836,75 @@ async function mediaDecode(file) {
     im.src = u;
   });
 }
-function mediaEncode(src, w, h, q) {
+/* WebP is about a third smaller than JPEG for the same look, and every Android WebView and
+   Chrome can write it. Safari's canvas cannot: asked for WebP it quietly hands back a PNG
+   several times the size. So the type that came back is checked, never assumed, and anything
+   that is not WebP is redone as JPEG. */
+async function mediaEncode(src, w, h, q) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);     // JPEG has no alpha; a PNG's clear parts would go black
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);     // a PNG's clear parts would go black in a JPEG
   x.drawImage(src, 0, 0, w, h);
-  return new Promise(res => c.toBlob(b => res(b), 'image/jpeg', q));
+  const enc = (type, qq) => new Promise(res => c.toBlob(b => res(b), type, qq));
+  const b = await enc('image/webp', q);
+  if (b && b.type === 'image/webp') return b;
+  return enc('image/jpeg', Math.min(0.9, q + 0.08));
+}
+/* Decode → fit → encode the full photo and its thumbnail. Shared by a new photo and by
+   shrinking an old one, so both always come out the same. */
+async function mediaPhotoBlobs(srcBlob) {
+  const src = await mediaDecode(srcBlob);
+  try {
+    const W = src.width || src.naturalWidth, H = src.height || src.naturalHeight;
+    if (!W || !H) throw new Error('decode');
+    const big = mediaFit(W, H, MEDIA_MAX_EDGE), sm = mediaFit(W, H, MEDIA_THUMB_EDGE);
+    const blob = await mediaEncode(src, big.w, big.h, MEDIA_Q);
+    const thumb = await mediaEncode(src, sm.w, sm.h, MEDIA_THUMB_Q);
+    if (!blob) throw new Error('encode');
+    return { blob, thumb, mime: blob.type || 'image/jpeg', w: big.w, h: big.h, size: blob.size + (thumb ? thumb.size : 0) };
+  } finally { if (src.close) src.close(); }
 }
 async function mediaPhotoRecord(file, ctx, day) {
-  const src = await mediaDecode(file);
-  const W = src.width || src.naturalWidth, H = src.height || src.naturalHeight;
-  if (!W || !H) throw new Error('decode');
-  const big = mediaFit(W, H, MEDIA_MAX_EDGE), sm = mediaFit(W, H, MEDIA_THUMB_EDGE);
-  const blob = await mediaEncode(src, big.w, big.h, MEDIA_JPEG_Q);
-  const thumb = await mediaEncode(src, sm.w, sm.h, 0.72);
-  if (src.close) src.close();
-  if (!blob) throw new Error('encode');
-  return { id: mediaId(), kind: 'photo', mime: 'image/jpeg', blob, thumb, day, ctx, ts: Date.now(),
-    w: big.w, h: big.h, size: blob.size + (thumb ? thumb.size : 0) };
+  const p = await mediaPhotoBlobs(file);
+  return Object.assign({ id: mediaId(), kind: 'photo', day, ctx, ts: Date.now(), enc: MEDIA_ENC }, p);
+}
+/* ---------- shrinking photos saved before v252 ----------
+   Those are 1600px JPEGs, about twice what they need to be. Each is re-encoded once with the
+   current settings and replaced only when the result is clearly smaller (by 10% or more), so
+   running it again changes nothing and a photo is never re-compressed over and over. A
+   photo that cannot be decoded is left exactly as it is. */
+function mediaShrinkable(r) { return !!r && r.kind === 'photo' && (r.enc || 0) < MEDIA_ENC; }
+function mediaShrinkCount() { let n = 0; _media.forEach(r => { if (mediaShrinkable(r)) n++; }); return n; }
+let _shrinking = false;
+async function mediaShrinkAll(onStep) {
+  const res = { done: 0, changed: 0, saved: 0, total: 0, full: false };
+  if (_shrinking) return res;
+  const todo = [..._media.values()].filter(mediaShrinkable);
+  res.total = todo.length;
+  if (!todo.length) return res;
+  _shrinking = true; _mediaBusy++;
+  try {
+    for (const r of todo) {
+      if (!_media.has(r.id)) { res.done++; continue; }     // deleted while this ran
+      const old = r.size || ((r.blob ? r.blob.size : 0) + (r.thumb ? r.thumb.size : 0));
+      let p = null;
+      try { p = await mediaPhotoBlobs(r.blob); } catch (e) { p = null; }
+      const better = p && p.size < old * 0.9;
+      const next = Object.assign({}, r, better ? p : {}, { enc: MEDIA_ENC });
+      try { await mediaWrite(s => s.put(next)); }
+      catch (e) { res.full = /quota/i.test(String(e && (e.name || '') + (e.message || ''))); break; }
+      if (better) { mediaRevoke(r.id); res.changed++; res.saved += old - p.size; }
+      if (_media.has(r.id)) _media.set(r.id, next);
+      res.done++;
+      if (onStep) onStep(res);
+    }
+  } finally {
+    _shrinking = false; _mediaBusy--;
+    // New blobs live in memory; re-read so they become disk-backed handles (see mediaRestore).
+    if (res.changed) await mediaLoad();
+    mediaIdleCheck();
+  }
+  return res;
 }
 let _mediaTarget = null;     // { ctx, day } the next picked photo belongs to
 function mediaInputs() {
@@ -6407,19 +6933,25 @@ async function mediaTakeFiles(files) {
   const newNote = t.ctx === 'note:new' ? mediaNewNoteId() : null;
   const ctx = newNote ? 'note:' + newNote : t.ctx;
   let saved = 0, bad = 0;
-  for (const f of imgs) {
-    let rec;
-    try { rec = await mediaPhotoRecord(f, ctx, t.day); } catch (e) { bad++; continue; }
-    if (await mediaAdd(rec)) saved++; else break;      // out of space: stop, mediaAdd said so
-  }
-  if (newNote && saved) { mediaCommitNote(newNote); mediaAfterNote(); }
+  _mediaBusy++;
+  try {
+    for (const f of imgs) {
+      let rec;
+      try { rec = await mediaPhotoRecord(f, ctx, t.day); } catch (e) { bad++; continue; }
+      if (await mediaAdd(rec)) saved++; else break;      // out of space: stop, mediaAdd said so
+      // The note exists from the FIRST saved photo, so an interruption cannot strand the rest.
+      if (newNote && saved === 1) { mediaCommitNote(newNote); mediaAfterNote(); }
+    }
+  } finally { _mediaBusy--; }
   refreshMediaSlots();
+  mediaIdleCheck();
   if (saved) { buzz(8); toast(saved === 1 ? 'Photo saved' : saved + ' photos saved'); }
   if (bad) toast(bad === 1 ? 'That photo could not be read — try a different one' : bad + ' photos could not be read', true);
 }
 
 /* ---------- voice notes ---------- */
 let _rec = null;    // { mr, chunks, t0, ctx, day, stream, mime, tick, cap }
+let _recStarting = false;   // set BEFORE awaiting the mic, so a double-tap cannot start two
 function voiceMime() {
   if (!window.MediaRecorder) return null;
   for (const m of ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm']) {
@@ -6428,23 +6960,26 @@ function voiceMime() {
   return '';
 }
 async function voiceStart(ctx, day) {
-  if (_rec) return;
+  if (_rec || _recStarting) return;
   if (!mediaSupported() || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || voiceMime() === null) {
     toast('Voice notes need a newer browser or Android System WebView', true); return;
   }
   voiceHalt();
+  _recStarting = true;
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
   catch (e) {
+    _recStarting = false; mediaIdleCheck();
     toast(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')
       ? 'Microphone is off for Daylog — allow it in your phone’s Settings ▸ Apps ▸ Daylog ▸ Permissions'
       : 'Could not start the microphone' + (e && e.name === 'NotReadableError' ? ' — another app is using it' : ''), true);
     return;
   }
+  _recStarting = false;
   const mime = voiceMime();
   let mr;
-  try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 32000 }, mime ? { mimeType: mime } : {})); }
-  catch (e) { stream.getTracks().forEach(t => t.stop()); toast('This phone cannot record audio here', true); return; }
+  try { mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: VOICE_BPS }, mime ? { mimeType: mime } : {})); }
+  catch (e) { stream.getTracks().forEach(t => t.stop()); toast('This phone cannot record audio here', true); mediaIdleCheck(); return; }
   const r = _rec = { mr, chunks: [], t0: Date.now(), ctx, day, stream, mime: mr.mimeType || mime || 'audio/webm', peak: 0 };
   /* A live level meter. A recording of silence — mic muted, another app holding it, a case
      over the hole — is the classic voice-note failure, and it is invisible until playback. */
@@ -6458,9 +6993,16 @@ async function voiceStart(ctx, day) {
   mr.onstop = () => voiceFinish(r);
   mr.onerror = () => voiceStop(false);
   try { mr.start(1000); }
-  catch (e) { _rec = null; stream.getTracks().forEach(t => t.stop()); toast('Could not start recording', true); return; }
+  catch (e) {
+    _rec = null; stream.getTracks().forEach(t => t.stop()); try { if (r.ac) r.ac.close(); } catch (_) {}
+    toast('Could not start recording', true); mediaIdleCheck(); return;
+  }
   r.tick = setInterval(voiceTick, 250);
-  r.cap = setTimeout(() => { voiceStop(false); toast('Ten minutes is the limit for one note — saved'); }, VOICE_MAX_MS);
+  // Only ever stops THIS recording — a stray timer must not cut a later one short.
+  r.cap = setTimeout(() => { if (_rec === r) { voiceStop(false); toast('Ten minutes is the limit for one note — saved'); } }, VOICE_MAX_MS);
+  /* Keep the screen on. Otherwise the phone's screen timeout (30 s on many) hides the page,
+     and hiding saves the note — so the timeout, not the person, decided where it ended. */
+  try { if (navigator.wakeLock && navigator.wakeLock.request) navigator.wakeLock.request('screen').then(l => { if (_rec === r) r.wake = l; else l.release(); }).catch(() => {}); } catch (e) {}
   buzz(12);
   refreshMediaSlots();
 }
@@ -6484,9 +7026,17 @@ function voiceStop(cancel) {
 }
 async function voiceFinish(r) {
   if (r.done) return; r.done = true;
+  // The recorder can stop by ITSELF (a Bluetooth headset dropping the mic), bypassing
+  // voiceStop — so everything voiceStop does is repeated here.
+  clearInterval(r.tick); clearTimeout(r.cap);
+  if (r.dur == null) r.dur = Date.now() - r.t0;
   try { r.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
   try { if (r.ac) r.ac.close(); } catch (e) {}
+  try { if (r.wake) r.wake.release(); } catch (e) {}
   if (_rec === r) _rec = null;
+  try { await voiceSave(r); } finally { mediaIdleCheck(); }
+}
+async function voiceSave(r) {
   if (r.cancelled) { refreshMediaSlots(); toast('Recording discarded'); return; }
   const blob = new Blob(r.chunks, { type: r.mime });
   if (!blob.size || r.dur < VOICE_MIN_MS) { refreshMediaSlots(); toast('Too short to keep — hold on a little longer', true); return; }
@@ -6551,12 +7101,7 @@ function mediaSlotHTML(ctx, day, opts) {
   const photos = items.filter(r => r.kind === 'photo'), voices = items.filter(r => r.kind === 'voice');
   const grid = photos.length ? `<div class="mgrid">${photos.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(mediaWhen(r.ts))}${r.caption ? ': ' + escapeHtml(r.caption) : ''}">
       <img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>` : '';
-  const vlist = voices.map(r => `<div class="vrow" data-vrow="${r.id}">
-      <button class="vplay" data-vplay="${r.id}" aria-label="Play voice note">${icon('playFill', 18)}</button>
-      <div class="vmid"><div class="vbar"><span></span></div>
-        <div class="vmeta"><span class="vtime">${fmtClipLen(r.dur)}</span><span>${escapeHtml(mediaWhen(r.ts))}</span></div></div>
-      <button class="vdel" data-mdel="${r.id}" aria-label="Delete voice note">${icon('trash', 17)}</button>
-    </div>`).join('');
+  const vlist = voices.map(r => voiceRowHTML(r, true)).join('');
   const recHere = _rec && _rec.ctx === ctx && _rec.day === day;
   const recBar = recHere ? `<div class="vrec" role="status">
       <span class="vrec-dot" aria-hidden="true"></span><span class="vrec-t" id="vrec-t">${fmtClipLen(Date.now() - _rec.t0)}</span>
@@ -6575,7 +7120,16 @@ function mediaSlotHTML(ctx, day, opts) {
     </div>`;
   return empty + grid + (vlist ? `<div class="vlist">${vlist}</div>` : '') + recBar + acts;
 }
+function voiceRowHTML(r, canDelete) {
+  return `<div class="vrow" data-vrow="${r.id}">
+      <button class="vplay" data-vplay="${r.id}" aria-label="Play voice note">${icon('playFill', 18)}</button>
+      <div class="vmid"><div class="vbar"><span></span></div>
+        <div class="vmeta"><span class="vtime">${fmtClipLen(r.dur)}</span><span>${escapeHtml(mediaWhen(r.ts))}</span></div></div>
+      ${canDelete ? `<button class="vdel" data-mdel="${r.id}" aria-label="Delete voice note">${icon('trash', 17)}</button>` : ''}
+    </div>`;
+}
 function refreshMediaSlots() {
+  histDayRefresh();
   document.querySelectorAll('.media-slot').forEach(s => {
     s.innerHTML = mediaSlotHTML(s.dataset.mctx, s.dataset.mday, { compact: !!s.dataset.mcompact });
   });
@@ -6598,9 +7152,10 @@ function mediaLogCardHTML(day) {
 
 /* ---------- full-screen photo viewer ---------- */
 let _mview = null;   // { ids, i }
-function mediaViewOpen(id) {
+function mediaViewOpen(id, set) {
   const rec = _media.get(id); if (!rec) return;
-  const ids = mediaList(rec.ctx, rec.ctx === 'log' ? rec.day : null).filter(r => r.kind === 'photo').map(r => r.id);
+  const ids = (set && set.length && set.includes(id)) ? set.slice()
+    : mediaList(rec.ctx, rec.ctx === 'log' ? rec.day : null).filter(r => r.kind === 'photo').map(r => r.id);
   _mview = { ids, i: Math.max(0, ids.indexOf(id)) };
   let el = document.getElementById('media-view');
   if (!el) { el = document.createElement('div'); el.id = 'media-view'; el.className = 'mview'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); mediaSwipe(el); }
@@ -6625,6 +7180,9 @@ function mediaViewPaint() {
     <div class="mview-bar">
       <input class="mview-cap" type="text" maxlength="200" data-mcap="${rec.id}" placeholder="Add a caption…" value="${escapeHtml(rec.caption || '')}" aria-label="Caption">
       <div class="mview-acts">
+        ${rec.ctx === 'log' && !(logDate === rec.day && document.getElementById('s-today').classList.contains('on'))
+            && !(histDay === rec.day && document.getElementById('s-history').classList.contains('on'))
+          ? `<button class="mview-btn" data-mview-day="${rec.day}">${icon('calendar', 18)}<span>Open day</span></button>` : ''}
         ${canShare ? `<button class="mview-btn" data-mshare="${rec.id}">${icon('share', 18)}<span>Share</span></button>` : ''}
         <button class="mview-btn danger" data-mdel="${rec.id}">${icon('trash', 18)}<span>Delete</span></button>
       </div>
@@ -6636,8 +7194,11 @@ function mediaViewStep(d) {
   _mview.i = j; mediaViewPaint();
 }
 function mediaViewClose() {
-  const el = document.getElementById('media-view'); if (el) { el.classList.remove('on'); el.innerHTML = ''; }
+  const el = document.getElementById('media-view');
+  const was = !!(el && el.classList.contains('on'));
+  if (el) { el.classList.remove('on'); el.innerHTML = ''; }
   _mview = null;
+  if (was) histDayRefresh();      // a caption typed in the viewer shows on the day page
 }
 function mediaViewIsOpen() { const el = document.getElementById('media-view'); return !!(el && el.classList.contains('on')); }
 function mediaSwipe(el) {
@@ -6650,33 +7211,60 @@ function mediaSwipe(el) {
     else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) mediaViewClose();   // swipe down to close
   }, { passive: true });
 }
-let _capTimer = null;
+const _capTimers = new Map();   // one per photo: a shared timer dropped photo A's caption when B was edited
 function mediaSaveCaption(id, text) {
   const rec = _media.get(id); if (!rec) return;
   rec.caption = String(text || '').slice(0, 200);
-  clearTimeout(_capTimer);
-  _capTimer = setTimeout(() => { mediaWrite(s => s.put(rec)).catch(e => toast(mediaQuotaMsg(e) + ' — caption not saved', true)); }, 400);
+  clearTimeout(_capTimers.get(id));
+  _capTimers.set(id, setTimeout(() => {
+    _capTimers.delete(id);
+    // A put() for a photo deleted in the meantime would bring it back from the dead.
+    if (!_media.has(id)) return;
+    mediaWrite(s => s.put(rec)).catch(e => toast(mediaQuotaMsg(e) + ' — caption not saved', true));
+  }, 400));
+}
+/* A thumbnail's type is not in the backup file, and since v252 it can be WebP. The first
+   bytes say which: RIFF (WebP) is "UklGR" in base64, a JPEG's FF D8 FF is "/9j/". */
+function b64ImageMime(b64) {
+  const s = String(b64 || '');
+  return s.indexOf('UklGR') === 0 ? 'image/webp' : s.indexOf('iVBOR') === 0 ? 'image/png' : 'image/jpeg';
 }
 function b64ToBlob(b64, mime) {
   const bin = atob(b64), u = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
   return new Blob([u], { type: mime || 'application/octet-stream' });
 }
+/* A photo leaves the app as a JPEG. Since v252 it is stored as WebP, and some apps take a
+   shared .webp as a sticker, or not at all. Converted at its own size, on the way out only. */
+async function mediaShareBlob(rec) {
+  if (rec.mime === 'image/jpeg') return rec.blob;
+  try {
+    const src = await mediaDecode(rec.blob);
+    const W = src.width || src.naturalWidth, H = src.height || src.naturalHeight;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(src, 0, 0, W, H);
+    if (src.close) src.close();
+    const b = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9));
+    return b || rec.blob;
+  } catch (e) { return rec.blob; }
+}
 async function mediaShare(id) {
   const rec = _media.get(id); if (!rec) return;
-  const name = 'daylog-' + rec.day + '-' + rec.id + '.jpg';
+  const blob = await mediaShareBlob(rec);
+  const name = 'daylog-' + rec.day + '-' + rec.id + (blob.type === 'image/webp' ? '.webp' : '.jpg');
   const nat = nativeSharePlugin();
   if (nat) {
-    try { await nat.shareImage({ base64: await blobToB64(rec.blob), filename: name }); }
+    try { await nat.shareImage({ base64: await blobToB64(blob), filename: name }); }
     catch (e) { toast('Could not open the share sheet', true); }
     return;
   }
   try {
-    const f = new File([rec.blob], name, { type: rec.mime });
+    const f = new File([blob], name, { type: blob.type || rec.mime });
     if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
   if (!window.Capacitor) {
-    const a = document.createElement('a'); a.href = mediaUrl(rec, 'f'); a.download = name; a.click();
+    const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 10000);
     toast('Saved to your downloads'); return;
   }
   toast('Sharing photos needs the latest Daylog from the Play Store', true);
@@ -6694,7 +7282,7 @@ async function mediaConfirmDelete(id) {
   toast(rec.kind === 'photo' ? 'Photo deleted' : 'Voice note deleted');
 }
 document.addEventListener('click', (ev) => {
-  const t = ev.target.closest && ev.target.closest('[data-madd],[data-mrec],[data-vrec-stop],[data-vrec-cancel],[data-vplay],[data-mview],[data-mdel],[data-mshare],[data-mview-close],[data-mview-step]');
+  const t = ev.target.closest && ev.target.closest('[data-madd],[data-mrec],[data-vrec-stop],[data-vrec-cancel],[data-vplay],[data-mview],[data-mdel],[data-mshare],[data-mview-close],[data-mview-step],[data-mview-day]');
   if (!t) {
     // a tap on the dark backdrop around the photo closes the viewer
     if (ev.target.id === 'media-view' || (ev.target.classList && ev.target.classList.contains('mview-stage'))) mediaViewClose();
@@ -6706,7 +7294,12 @@ document.addEventListener('click', (ev) => {
   if (d.vrecStop !== undefined) { voiceStop(false); return; }
   if (d.vrecCancel !== undefined) { voiceStop(true); return; }
   if (d.vplay) { voiceToggle(d.vplay); return; }
-  if (d.mview) { mediaViewOpen(d.mview); return; }
+  if (d.mview) {
+    const set = t.closest('[data-mset]');
+    mediaViewOpen(d.mview, set ? [...set.querySelectorAll('[data-mview]')].map(x => x.dataset.mview) : null);
+    return;
+  }
+  if (d.mviewDay) { mediaViewClose(); histDayOpen(d.mviewDay); return; }
   if (d.mdel) { mediaConfirmDelete(d.mdel); return; }
   if (d.mshare) { mediaShare(d.mshare); return; }
   if (d.mviewClose !== undefined) { mediaViewClose(); return; }
@@ -6740,11 +7333,36 @@ async function mediaForBackup() {
     try {
       const it = { id: r.id, kind: r.kind, mime: r.mime, day: r.day, ctx: r.ctx, ts: r.ts, data: await blobToB64(r.blob) };
       if (r.thumb) it.thumb = await blobToB64(r.thumb);
-      ['w', 'h', 'dur', 'caption'].forEach(k => { if (r[k] != null && r[k] !== '') it[k] = r[k]; });
+      ['w', 'h', 'dur', 'caption', 'enc'].forEach(k => { if (r[k] != null && r[k] !== '') it[k] = r[k]; });
       items.push(it); bytes += r.size || 0;
     } catch (e) { skipped++; }
   }
   return { items, skipped, bytes };
+}
+/* What goes into an export, decided BEFORE anything is read:
+   - an old Play build with no file writer falls back to a copy-paste box, and a clipboard
+     cannot carry megabytes of photos — so they are left out, and the user is told so;
+   - past ~35 MB the file is at risk of running the WebView out of memory on its way to
+     Downloads, so ask first;
+   - reading IndexedDB gets a time limit, so a stuck database can never block the backup of
+     everything else (the crash screen's "Export backup" depends on this). */
+const MEDIA_BACKUP_WARN_MB = 35;
+async function mediaForExport() {
+  const none = (note, skipped) => ({ items: [], skipped: skipped || 0, bytes: 0, note: note || '' });
+  if (!mediaSupported()) return none();
+  if (!_mediaReady) await Promise.race([mediaLoad(), new Promise(r => setTimeout(r, 8000))]);
+  const t = mediaTotals(), n = t.photos + t.voice;
+  if (!n) return none();
+  const sp = nativeSharePlugin();
+  if (window.Capacitor && !(sp && sp.saveTextFile)) {
+    return none(`This app version can only copy a backup as text, so your ${n} photos and voice notes are NOT in it. Update Daylog in the Play Store to back them up.`);
+  }
+  const mb = Math.round(t.bytes * 1.37 / 1048576);
+  if (mb > MEDIA_BACKUP_WARN_MB && !confirm(`Your ${n} photos and voice notes make this backup about ${mb} MB. A file that big can fail to save on some phones.\n\nOK: include them anyway\nCancel: back up everything else, without them`)) {
+    return none('Backed up WITHOUT your photos and voice notes, as you chose. They are still on this phone.');
+  }
+  const m = await Promise.race([mediaForBackup(), new Promise(r => setTimeout(() => r(null), 20000))]);
+  return m ? Object.assign(m, { note: '' }) : none('', -1);
 }
 /* Shape-check one backed-up item. Pure, so tests can feed it junk. */
 function mediaItemValid(it) {
@@ -6766,17 +7384,19 @@ async function mediaRestore(list) {
     if (_media.has(it.id)) { res.had++; continue; }
     let rec;
     try {
-      const mime = it.mime || (it.kind === 'photo' ? 'image/jpeg' : 'audio/webm');
+      const mime = it.mime || (it.kind === 'photo' ? b64ImageMime(it.data) : 'audio/webm');
       const blob = b64ToBlob(it.data, mime);
       rec = { id: it.id, kind: it.kind, mime, blob, day: it.day, ctx: it.ctx, ts: +it.ts || Date.now(), size: blob.size };
-      if (typeof it.thumb === 'string' && it.thumb) { rec.thumb = b64ToBlob(it.thumb, 'image/jpeg'); rec.size += rec.thumb.size; }
-      if (+it.w) rec.w = +it.w; if (+it.h) rec.h = +it.h; if (+it.dur) rec.dur = +it.dur;
+      if (typeof it.thumb === 'string' && it.thumb) { rec.thumb = b64ToBlob(it.thumb, b64ImageMime(it.thumb)); rec.size += rec.thumb.size; }
+      if (+it.w) rec.w = +it.w; if (+it.h) rec.h = +it.h; if (+it.dur) rec.dur = +it.dur; if (+it.enc) rec.enc = +it.enc;
       if (typeof it.caption === 'string') rec.caption = it.caption.slice(0, 200);
     } catch (e) { res.bad++; continue; }
     try { await mediaWrite(s => s.put(rec)); _media.set(rec.id, rec); res.added++; }
     catch (e) { res.failed++; break; }        // out of space: further writes fail the same way
   }
-  refreshMediaSlots();
+  // Freshly decoded blobs live in memory; re-read so they become disk-backed handles again,
+  // or a big restore keeps the whole library in RAM for the rest of the session.
+  if (res.added) await mediaLoad(); else refreshMediaSlots();
   return res;
 }
 /* Delete everything: close our handle first, or deleteDatabase waits on it forever. */
@@ -6786,9 +7406,11 @@ function mediaWipe() {
   if (!mediaSupported()) return Promise.resolve();
   const closing = _mediaDbP ? _mediaDbP.then(db => db.close()).catch(() => {}) : Promise.resolve();
   _mediaDbP = null;
+  // Resolves true only when the database is actually gone. "Blocked" (another tab holds it
+  // open) is NOT done: the caller's time limit and the dp.mediaWipe flag cover that.
   return closing.then(() => new Promise(res => {
-    try { const rq = indexedDB.deleteDatabase(MEDIA_DB); rq.onsuccess = rq.onerror = rq.onblocked = () => res(); }
-    catch (e) { res(); }
+    try { const rq = indexedDB.deleteDatabase(MEDIA_DB); rq.onsuccess = () => res(true); rq.onerror = () => res(false); }
+    catch (e) { res(false); }
   }));
 }
 
@@ -6822,6 +7444,8 @@ const BACKUP_EXCLUDED = [
   // how many times the support ask has been shown here — not data, and a donation buys
   // nothing, so there is deliberately nothing about a donor worth restoring
   'tip',
+  'playNudge',                         // "get the Play app" card state — about this browser, not the user
+  'mediaWipe',                         // a delete-everything still finishing; restoring it would wipe photos
   'celeb',   // which day's one-per-day celebration budget is spent — meaningless on another install
   'errlog',                            // crash log for the feedback mail, not user data
   'onboarded', 'toured', 'whatsnew',   // one-shot "seen it" flags for THIS install
@@ -6928,7 +7552,7 @@ function wipeEverything() {
 
 async function exportData() {
   const { data: out, skipped } = backupBlob();
-  const media = await mediaForBackup();
+  const media = await mediaForExport();
   if (media.items.length) out._media = media.items;
   // Await it, and only stamp the date if the file actually reached the user. Stamping
   // unconditionally meant Settings said "last backup: today ✅" after a cancelled share
@@ -6939,6 +7563,8 @@ async function exportData() {
   // this app keeps having to unlearn — and here it would not be noticed until a restore.
   if (saveOk(r) && skipped.length) {
     toast(`Backed up, but ${skipped.length} section(s) were unreadable and left out: ${skipped.join(', ')}`, true);
+  } else if (saveOk(r) && media.note) {
+    toast(media.note, true);
   } else if (saveOk(r) && media.skipped) {
     toast(media.skipped < 0 ? 'Backed up, but your photos and voice notes could not be read and are NOT in this file'
       : `Backed up, but ${media.skipped} photo(s)/voice note(s) could not be read and were left out`, true);
@@ -7636,7 +8262,7 @@ document.addEventListener('click', async (ev) => {
     const next = cur.vibrate === false;               // toggle
     try { const r = await FS.setAlarmSound({ uri: cur.uri || '', name: cur.name || '', vibrate: next });
       safeSet('dp.alarmSound', JSON.stringify(r));
-      vb.classList.toggle('on', next);
+      vb.classList.toggle('on', next); vb.setAttribute('aria-checked', next ? 'true' : 'false');
       if (next) buzz(22);
       toast(next ? 'Vibration on' : 'Vibration off');
     } catch (e) {}
@@ -8963,7 +9589,53 @@ function cardChrome(g, H, subtitle) {
   g.textAlign = 'left';
 }
 
+/* ---------- Where to get Daylog, on the card itself ----------
+   A shared card is the only word of mouth that travels without us. It lands in a WhatsApp
+   status or an Instagram story, and whoever sees it had no way to find out where it came
+   from. Story cards — the default shape — have ~570px spare under the body, so they get a
+   QR code to the Play listing there; Google Lens reads it from a screenshot or a long-press.
+   The link carries a Play referrer so the Console's acquisition report can say whether cards
+   bring anyone in at all. It is the SAME link for everyone: nothing about the user is in it. */
+const PLAY_ID = 'io.github.kishore2494.dailypulse';
+function playLink(source, medium, campaign) {
+  const ref = 'utm_source=' + source + '&utm_medium=' + medium + (campaign ? '&utm_campaign=' + campaign : '');
+  return 'https://play.google.com/store/apps/details?id=' + PLAY_ID + '&referrer=' + encodeURIComponent(ref);
+}
+let _qrLoad = null;
+function qrLib() {
+  if (window.qrcode) return Promise.resolve(window.qrcode);
+  if (!_qrLoad) _qrLoad = new Promise(res => {
+    const s = document.createElement('script'); s.src = 'libs/qrcode.js';
+    s.onload = () => res(window.qrcode || null);
+    s.onerror = () => { _qrLoad = null; res(null); };      // offline first run: card just has no QR
+    document.head.appendChild(s);
+  });
+  return _qrLoad;
+}
+async function cardQR(source) {
+  const lib = await qrLib(); if (!lib) return null;
+  try { const q = lib(0, 'L'); q.addData(playLink(source || 'card', 'qr')); q.make(); return q; } catch (e) { return null; }
+}
+function cardDrawQR(g, q, x, y, S) {
+  const n = q.getModuleCount(), pad = Math.round(S * 0.09), m = (S - pad * 2) / n;
+  g.fillStyle = '#ffffff'; roundRect(g, x, y, S, S, Math.round(S * 0.09)); g.fill();
+  g.fillStyle = CARD_BG;
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (q.isDark(r, c)) g.fillRect(Math.floor(x + pad + c * m), Math.floor(y + pad + r * m), Math.ceil(m), Math.ceil(m));
+  }
+}
+let _cardQR = null;   // set by buildCardBlob for the card being drawn; null = no room or offline
 function cardFooter(g, H, line) {
+  if (_cardQR && H - CARD_BODY >= 500) {
+    const S = 176, x = 84, y = H - 80 - S, tx = x + S + 30, tw = CARD_W - 84 - tx;
+    cardDrawQR(g, _cardQR, x, y, S);
+    g.textAlign = 'left';
+    g.fillStyle = CARD_INK; g.font = cardFont(40, 700); g.fillText(cardClip(g, 'Daylog · on Google Play', tw), tx, y + 58);
+    g.fillStyle = CARD_DIM; g.font = cardFont(29, 500);
+    g.fillText(cardClip(g, line || 'Private life tracker · no account, no cloud', tw), tx, y + 104);
+    g.fillText(cardClip(g, 'Scan, or search “Daylog”', tw), tx, y + 146);
+    return;
+  }
   g.fillStyle = CARD_DIM; g.font = cardFont(30, 500); g.textAlign = 'center';
   g.fillText(line || 'Private life tracker · no account, no cloud', CARD_W / 2, H - 86);
   g.textAlign = 'left';
@@ -9002,7 +9674,99 @@ const CARD_KINDS = [
   { k: 'habit',   label: '✅ Habits' },
   { k: 'insight', label: '💡 Insight' },
   { k: 'award',   label: '🏆 Award' },
+  { k: 'photos',  label: '📷 Photos' },
+  { k: 'invite',  label: '💌 Invite' },
 ];
+
+/* "October in photos": up to nine of a month's Log photos, spread across the month rather
+   than the first nine. This month if it has four or more, otherwise the latest month that has
+   any. The only card that carries the user's own pictures — the sheet says so before Share. */
+async function cardPhotoSet() {
+  const ph = [];
+  _media.forEach(r => { if (r.kind === 'photo' && r.ctx === 'log') ph.push(r); });
+  const cur = todayStr().slice(0, 7);
+  if (!ph.length) return { ym: cur, bmps: [], total: 0 };
+  const months = {};
+  ph.forEach(r => (months[r.day.slice(0, 7)] = months[r.day.slice(0, 7)] || []).push(r));
+  // This month once it has four; otherwise the latest month that does; otherwise the fullest.
+  const keys = Object.keys(months).sort();
+  const ym = (months[cur] && months[cur].length >= 4) ? cur
+    : (keys.filter(k => months[k].length >= 4).pop() || keys.reduce((a, k) => months[k].length > months[a].length ? k : a, keys[0]));
+  const all = months[ym].sort((a, b) => a.day.localeCompare(b.day) || a.ts - b.ts);
+  const chosen = all.length <= 9 ? all : Array.from({ length: 9 }, (_, i) => all[Math.round(i * (all.length - 1) / 8)]);
+  const bmps = [];
+  for (const r of chosen) {
+    // Decode SMALL: nine full 1600px photos is ~70 MB of bitmap on a phone with 3 GB.
+    const k = 420 / Math.max(1, Math.min(r.w || 420, r.h || 420));
+    try { bmps.push(await createImageBitmap(r.blob, { resizeWidth: Math.round((r.w || 420) * k), resizeHeight: Math.round((r.h || 420) * k), resizeQuality: 'medium' })); }
+    catch (e) { try { if (r.thumb) bmps.push(await createImageBitmap(r.thumb)); } catch (e2) {} }
+  }
+  return { ym, bmps, total: all.length };
+}
+function drawPhotos(g, H, set) {
+  set = set || { ym: todayStr().slice(0, 7), bmps: [], total: 0 };
+  cardChrome(g, H, set.ym.slice(0, 4));
+  const sh = bodyTop(H);
+  g.textAlign = 'center'; g.fillStyle = CARD_INK; g.font = cardFont(76, 800);
+  g.fillText(monthLong(set.ym) + ' in photos', CARD_W / 2, sh + 200);
+  if (!set.bmps.length) {
+    g.fillStyle = CARD_DIM; g.font = cardFont(40, 500);
+    g.fillText('No photos yet — add one on the Log.', CARD_W / 2, sh + 640);
+    cardFooter(g, H); return;
+  }
+  g.fillStyle = CARD_DIM; g.font = cardFont(36, 500);
+  g.fillText(set.total + ' photo' + (set.total === 1 ? '' : 's') + (set.ym === todayStr().slice(0, 7) ? ' this month' : ''), CARD_W / 2, sh + 258);
+  const n = set.bmps.length, cols = n === 4 || n === 2 ? 2 : n === 1 ? 1 : 3, rows = Math.ceil(n / cols), gap = 14;
+  const availH = CARD_BODY - 300 - 150;
+  const cell = Math.min((CARD_W - 168 - gap * (cols - 1)) / cols, (availH - gap * (rows - 1)) / rows);
+  const gridH = cell * rows + gap * (rows - 1);
+  const gx = (CARD_W - (cell * cols + gap * (cols - 1))) / 2, gy = sh + 300 + Math.max(0, (availH - gridH) / 2);
+  set.bmps.forEach((b, i) => {
+    const x = gx + (i % cols) * (cell + gap), y = gy + Math.floor(i / cols) * (cell + gap);
+    const s = Math.min(b.width, b.height);
+    g.save(); roundRect(g, x, y, cell, cell, 22); g.clip();
+    g.drawImage(b, (b.width - s) / 2, (b.height - s) / 2, s, s, x, y, cell, cell);
+    g.restore();
+    try { b.close(); } catch (e) {}
+  });
+  cardFooter(g, H, 'kept on my phone, nowhere else');
+}
+
+function inviteText(source) {
+  return 'I use Daylog to keep track of my habits, mood and days. It is private: no account, no ads, '
+    + 'and nothing gets uploaded. Free on Google Play: ' + playLink(source, 'invite');
+}
+/* "Tell a friend": what Daylog is, in four lines, and a big QR code. It says only what the
+   app does, and the one personal line is a count the user can see right above Share. */
+function drawInvite(g, H, q) {
+  cardChrome(g, H, '');
+  const sh = bodyTop(H), days = contentDates().length;
+  g.textAlign = 'center';
+  g.fillStyle = CARD_INK; g.font = cardFont(74, 800);
+  g.fillText(days >= 7 ? `I've logged ${days} days` : 'My daily log', CARD_W / 2, sh + 250);
+  g.fillStyle = CARD_DIM; g.font = cardFont(40, 500);
+  g.fillText('in a private, offline life tracker', CARD_W / 2, sh + 312);
+  const rows = [['✅', 'Habits, streaks and skip days'], ['😊', 'Mood, journal and voice notes'],
+                ['📷', 'A photo a day, kept on the phone'], ['⏱️', 'Screen time, focus and time tracking']];
+  g.textAlign = 'left'; g.font = cardFont(42, 600);
+  const rx = 150;
+  rows.forEach(([e, t], i) => {
+    const y = sh + 430 + i * 82;
+    g.fillStyle = CARD_INK; g.fillText(e, rx, y); g.fillText(cardClip(g, t, CARD_W - rx - 150 - 76), rx + 76, y);
+  });
+  const S = 330, qy = sh + 790;
+  if (q) {
+    cardDrawQR(g, q, (CARD_W - S) / 2, qy, S);
+    g.textAlign = 'center'; g.fillStyle = CARD_INK; g.font = cardFont(40, 700);
+    g.fillText('Scan to get Daylog on Google Play', CARD_W / 2, qy + S + 70);
+  } else {
+    g.textAlign = 'center'; g.fillStyle = CARD_INK; g.font = cardFont(52, 800);
+    g.fillText('Search “Daylog” on Google Play', CARD_W / 2, qy + 160);
+  }
+  g.fillStyle = CARD_DIM; g.font = cardFont(30, 500); g.textAlign = 'center';
+  g.fillText('No account · no ads · nothing uploaded', CARD_W / 2, H - 86);
+  g.textAlign = 'left';
+}
 
 function drawStreak(g, H) {
   cardChrome(g, H, shortDate(todayStr()));
@@ -9219,8 +9983,14 @@ async function buildCardBlob(kind, ratio, arg) {
   cv.width = CARD_W; cv.height = H;
   const g = cv.getContext('2d');
   g.textBaseline = 'alphabetic';
-  ({ streak: drawStreak, pixels: drawPixels, habit: drawHabit, insight: drawInsight,
-     award: (gg, hh) => drawAward(gg, hh, arg) }[kind] || drawStreak)(g, H);
+  const q = (kind === 'invite' || H - CARD_BODY >= 500) ? await cardQR(kind === 'invite' ? 'invite' : 'card') : null;
+  const pset = kind === 'photos' ? await cardPhotoSet() : null;
+  _cardQR = kind === 'invite' ? null : q;      // the invite draws its own, bigger one
+  try {
+    ({ streak: drawStreak, pixels: drawPixels, habit: drawHabit, insight: drawInsight,
+       award: (gg, hh) => drawAward(gg, hh, arg), invite: (gg, hh) => drawInvite(gg, hh, q),
+       photos: (gg, hh) => drawPhotos(gg, hh, pset) }[kind] || drawStreak)(g, H);
+  } finally { _cardQR = null; }
   return await new Promise(res => {
     if (cv.toBlob) cv.toBlob(b => res(b), 'image/png');
     else res(null);
@@ -9348,8 +10118,13 @@ function shareSheetRender() {
       <button type="button" class="btn btn-primary" id="ss-send" ${cardState.busy ? 'disabled' : ''}>
         ${cardState.busy ? 'Drawing…' : (nativeSharePlugin() || navigator.canShare ? 'Share' : 'Save image')}</button>
     </div>
+    ${cardState.kind === 'invite' ? `<div class="ss-links">
+      <button type="button" class="btn btn-ghost" id="ss-wa">Send the link on WhatsApp</button>
+      <button type="button" class="btn btn-ghost" id="ss-copy">Copy link</button></div>` : ''}
     ${cardState.hint ? `<div class="ss-hint">${escapeHtml(cardState.hint)}</div>` : ''}
-    <div class="hint ss-note">Only the picture is shared. Your entries never leave the phone.</div>
+    <div class="hint ss-note">${cardState.kind === 'invite' ? 'The card and the link say nothing about your entries.'
+      : cardState.kind === 'photos' ? '<b>This card shows your own photos.</b> Look through it before you share it.'
+      : 'Only the picture is shared. Your entries never leave the phone.'}</div>
   </div>`;
 }
 
@@ -9408,6 +10183,18 @@ document.addEventListener('click', async (ev) => {
   if (sh) { shareSheetOpen(sh.dataset.shareCard || 'streak'); buzz(10); return; }
 
   if (t.id === 'ss-close' || t.id === 'sharesheet') { shareSheetClose(); return; }
+  if (t.id === 'ss-wa') {
+    // wa.me is an Android App Link: the shell hands it to WhatsApp, or the browser if absent.
+    const url = 'https://wa.me/?text=' + encodeURIComponent(inviteText('whatsapp'));
+    try { if (window.Capacitor) window.location.href = url; else window.open(url, '_blank', 'noopener'); } catch (e) {}
+    return;
+  }
+  if (t.id === 'ss-copy') {
+    const txt = inviteText('copy');
+    try { await navigator.clipboard.writeText(txt); toast('Copied — paste it to a friend'); }
+    catch (e) { showCopyModal('Daylog invite', txt); }
+    return;
+  }
 
   const kb = t.closest('[data-card-kind]');
   if (kb) { cardState.kind = kb.dataset.cardKind; shareSheetRender(); cardPreview(); return; }
@@ -12397,6 +13184,8 @@ function handleBack() {
   if (cur === 'custom' && customPage) { customPage = null; renderCustom(); return; }
   if (cur === 'custom') { show('settings'); return; }   // hub → Settings (mirrors the on-screen back)
   if (cur === 'settings' && settingsPage) { settingsPage = null; renderSettings(); wipeAbandonIfAway(); window.scrollTo(0, 0); return; }
+  if (cur === 'history' && histDay) { histDayClose(); return; }
+  if (cur === 'today' && _editFromHist) { histReturnFromEdit(); return; }   // came from History ▸ Edit
   // 3) not on the home tab → go back to it
   const home = defaultTab();
   if (cur !== home) { navigateTo(home); return; }
@@ -12469,7 +13258,10 @@ function show(name) {
   // Leaving Settings abandons a half-finished delete. An in-progress irreversible action
   // must never survive navigating away and come back still armed.
   if (name !== 'settings') { try { wipeReset(); } catch (e) {} settingsPage = null; }
-  voiceSaveIfRecording(); voiceHalt(); mediaViewClose();
+  if (name !== 'today') _editFromHist = null;          // "back to the day" only from the Log it opened
+  const leaving = (document.querySelector('.screen.on') || {}).id !== 's-' + name;
+  if (leaving) { voiceSaveIfRecording(); voiceHalt(); }
+  mediaViewClose();
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('on'));
   const sec = document.getElementById('s-' + name);
   if (sec) sec.classList.add('on');
@@ -12507,7 +13299,15 @@ function navigateTo(name) {
   if (name === 'plans') curPlan = null;                     // Plans opens the list
   if (name === 'cal') { calSel = todayStr(); calMonth = calSel.slice(0, 7); }
   if (name === 'write') curDoc = null;                      // Write opens the article list
+  if (name === 'history') histDay = null;                   // History opens the list of days
+  _editFromHist = null;
+  /* Picking Settings — from the menu, a pinned tab or More — opens its HOME, not whichever
+     sub-page was last open, and disarms a half-started delete. Done here and not in show():
+     the sync merge and the theme change re-render through show(), and must not throw someone
+     off a page mid-edit. */
+  if (name === 'settings') settingsPage = null;
   show(name);
+  if (name === 'settings') wipeAbandonIfAway();
 }
 document.getElementById('nav').addEventListener('click', (ev) => {
   const b = ev.target.closest('button'); if (!b) return;
@@ -12577,6 +13377,7 @@ const ICONS = {
   x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   chevL:'<path d="m15 18-6-6 6-6"/>',
   chevR:'<path d="m9 18 6-6-6-6"/>',
+  hardDrive:'<path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/><path d="M6 16h.01"/><path d="M10 16h.01"/>',
 };
 // section id → icon, and default-habit key → icon (custom items keep their emoji)
 const SECTION_ICON = { mind:'lightbulb', wellbeing:'smile', health:'heart', work:'briefcase', learning:'book', finance:'wallet', digital:'phone', growth:'trending', haircare:'scissors', skincare:'droplet' };
@@ -12817,7 +13618,7 @@ const TOUR = [
   { s: 'time', t: '.act-chip', h: 'The one-tap time tracker ⭐', b: 'Tap an activity to start its timer, tap another to switch — your whole day becomes a 24-hour timeline. Tracked Sleep & Work auto-fill your Log.' },
   { s: 'dash', t: '.pat-row', alt: '.pm-card', h: 'Your patterns', b: 'Daylog mines your raw data for real insights — your sleep sweet spot, which habit lifts your mood, your peak focus hours. All computed on your phone.' },
   { s: 'dash', t: '[data-dashtab="health"]', h: 'Health analytics', b: 'Steps, screen time, calories — charted and connected to your mood, so you can see what actually helps.' },
-  { s: '__menu', t: '#drawer-more-toggle', alt: '.drawer-row', h: 'Everything else lives in Menu', b: 'Search your entire life, History, Gym, Calendar, Focus timers… and pin ANY of these to the bottom bar with “Edit tabs”.' },
+  { s: '__menu', t: '#drawer-more-toggle', alt: '.drawer-row', h: 'Everything else lives in Menu', b: 'Search your entire life, History, Gym, Calendar, Focus timers… and pin ANY of these to the bottom bar with “Edit this menu”.' },
   { s: 'today', t: null, h: 'You\'re all set 🔥', b: 'Make every part yours in Settings ▸ Customize. Your data stays on your phone — private, always.' },
 ];
 let tourIdx = -1;
@@ -12884,6 +13685,7 @@ document.addEventListener('click', (ev) => {
   if (ev.target.id === 'tour-skip') { endTour(); return; }
   if (ev.target.closest && ev.target.closest('#open-tour')) { show('today'); startTour(); return; }
   if (ev.target.closest && ev.target.closest('#open-tip')) { tipOpen(); return; }
+  if (ev.target.closest && ev.target.closest('#open-invite')) { shareSheetOpen('invite'); buzz(10); return; }
 });
 
 /* ---------- Init ---------- */
@@ -12905,7 +13707,11 @@ document.getElementById('nav').classList.add('ready');   // reveal the bar now t
 const _topbar = document.querySelector('.topbar');
 addEventListener('scroll', () => { if (_topbar) _topbar.classList.toggle('scrolled', scrollY > 4); }, { passive: true });
 refreshStreak();
-mediaLoad();
+// A delete-everything whose photo database did not finish going is finished first.
+if (localStorage.getItem('dp.mediaWipe') === '1' && mediaSupported()) {
+  Promise.race([mediaWipe().then(ok => { if (ok) localStorage.removeItem('dp.mediaWipe'); }), new Promise(r => setTimeout(r, 5000))])
+    .then(() => mediaLoad());
+} else mediaLoad();
 // Returning from the standalone How-to guide (index.html?go=settings) lands on Settings, not home.
 const _go = new URLSearchParams(location.search).get('go');
 navigateTo((_go && RENDER[_go]) ? _go : defaultTab());
@@ -12916,13 +13722,10 @@ setupReminders();
 setTimeout(() => { if (localStorage.getItem('dp.onboarded') && !document.getElementById('onboard').classList.contains('on')) showWhatsNewPopup(); }, 1200);
 setTimeout(() => checkReminders(true), 1000);   // catch a reminder you missed while the app was closed
 // Ask Android what it will actually honour, so Settings can warn instead of failing silently.
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || !nativeShell()) return;
-  refreshAlarmHealth().then(() => {          // they may have just granted it in Settings
-    const s = document.getElementById('s-settings');
-    if (s && s.classList.contains('on')) renderSettings();
-  });
-});
+// Coming BACK to the app is handled by recheckAlarmHealth()'s own visibilitychange listener,
+// which redraws only if the answer changed. A second listener here redrew Settings on every
+// return — which emptied the feedback box right after the mail-app handoff that promised
+// "your text stays here until you send it".
 setTimeout(() => { refreshAlarmHealth().then(() => {
   const s = document.getElementById('s-settings');
   if (s && s.classList.contains('on')) renderSettings();
@@ -12931,13 +13734,18 @@ setTimeout(() => { refreshAlarmHealth().then(() => {
 // data and no backup for 14+ days, remind once a week (toast only — never a blocker).
 setTimeout(() => {
   try {
-    const n = Object.keys(DB.entries()).length; if (n < 10) return;
+    /* Photos and voice notes count: they are the one thing nothing else can recreate, and
+       someone who adds a photo a day for a week has more to lose than ten logged moods. */
+    const n = Object.keys(DB.entries()).length, m = mediaTotals(), pv = m.photos + m.voice;
+    if (n < 10 && pv < 5) return;
     const last = +localStorage.getItem('dp.lastBackup') || 0;
     const nudged = +localStorage.getItem('dp.backupNudge') || 0;
     const D = 86400000;
-    if (Date.now() - last > 14 * D && Date.now() - nudged > 7 * D) {
+    let newestMedia = 0; _media.forEach(r => { newestMedia = Math.max(newestMedia, r.ts || 0); });
+    const stale = Date.now() - last > 14 * D || (pv >= 5 && newestMedia > last && Date.now() - last > 7 * D);
+    if (stale && Date.now() - nudged > 7 * D) {
       localStorage.setItem('dp.backupNudge', String(Date.now()));
-      toast('💾 ' + n + ' days of data, no recent backup — export one in Settings ▸ Backup', true);
+      toast('💾 ' + (n ? n + ' days' : '') + (n && pv ? ' and ' : '') + (pv ? pv + ' photos/voice notes' : '') + ', no recent backup — export one in Settings ▸ Backup', true);
     }
   } catch (_) {}
 }, 2500);
@@ -12960,7 +13768,10 @@ if ('serviceWorker' in navigator) {
   if (navigator.serviceWorker.controller) {
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return; refreshing = true; location.reload();
+      if (refreshing) return;
+      // A voice note is only in memory until it is saved; a reload now would lose it.
+      if (mediaBusyNow()) { _reloadWhenIdle = true; return; }
+      refreshing = true; location.reload();
     });
   }
   navigator.serviceWorker.register('sw.js').then(reg => reg.update && reg.update()).catch(() => {});

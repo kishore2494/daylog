@@ -5,11 +5,24 @@
 
 'use strict';
 
-const APP_VERSION = 'v253';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v254';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
 function safeParse(raw, fb) { if (raw == null) return fb; try { const v = JSON.parse(raw); return v == null ? fb : v; } catch (e) { return fb; } }
+/* A parsed store, cached for as long as storage holds exactly the same text. Stats, the Calendar
+   and streaks re-read the same store once per day or per habit: with three years of data that
+   was 4,400 time segments parsed for every day drawn, 60–70% of a Stats render. The value is
+   SHARED between callers, so only code that never changes what it reads may use it — anything
+   that edits and saves keeps using DB.entries() / DB.timelog(), which return a fresh copy. */
+const _roCache = new Map();
+function roParse(key, fb) {
+  const raw = localStorage.getItem(key), c = _roCache.get(key);
+  if (c && c.raw === raw) return c.v;
+  const v = safeParse(raw, fb);
+  _roCache.set(key, { raw, v });
+  return v;
+}
 
 /* ---------- Config: your habits (from the Daylog form) ----------
    DEFAULT_HABITS is only the starting point — the Customize screen
@@ -157,6 +170,15 @@ function swatchStrip(id) {
 }
 
 /* ---------- Touch-friendly drag-to-reorder ---------- */
+/* Fit textareas to their text. In two passes: writing a height and then reading scrollHeight,
+   one textarea at a time, forces a full layout per textarea — 211 ms for 275 notes on a 4×
+   throttled CPU, against 31 ms batched. */
+function autoSizeAll(list) {
+  const all = [...list];
+  all.forEach(t => { t.style.height = 'auto'; });
+  const hs = all.map(t => t.scrollHeight);
+  all.forEach((t, i) => { t.style.height = hs[i] + 'px'; });
+}
 function enableDrag(listEl, onReorder) {
   if (!listEl) return;
   listEl.querySelectorAll('[data-drag]').forEach(handle => {
@@ -211,7 +233,20 @@ function reportCrash(msg, src) {
     document.body.appendChild(el);
   } catch (_) {}
 }
-window.addEventListener('error', (e) => { if (e && e.message) reportCrash(e.message, e.filename + ':' + e.lineno); });
+/* JSONP pulls waiting for their answer (pullState). The answer is a script from Google, so if it
+   does not parse — a _State the Sheet broke, a very old script — it lands here: from another
+   origin as a bare "Script error." with no file, from this origin (the tests, a local copy) as
+   the real SyntaxError named after the pull's URL. Either way it was raising the crash sheet on
+   every open of an app that was fine; the pull itself reports the failure. Declared here,
+   above its first use, so an error during startup still reaches the handler. */
+let _pullsOpen = 0, _pullEnded = 0;   // and when the last one ended: a reply can land after the timeout
+let _wiped = false;   // "Delete everything" has run: a sync reply landing before the reload must not put it all back
+window.addEventListener('error', (e) => {
+  if (!e || !e.message) return;
+  const pulling = _pullsOpen || Date.now() - _pullEnded < 5 * 60000;
+  if (pulling && (!e.filename ? /^Script error\.?$/.test(e.message) : /[?&]type=pull&callback=dpcb/.test(e.filename))) return;
+  reportCrash(e.message, e.filename + ':' + e.lineno);
+});
 window.addEventListener('unhandledrejection', (e) => { reportCrash('promise: ' + (e && e.reason), 'async'); });
 document.addEventListener('click', (ev) => {
   if (!ev.target.closest) return;
@@ -262,9 +297,221 @@ function savedToast(ok, msg) {
   toast(msg); return true;
 }
 
+/* ---------- Lists that sync item by item ----------
+   These lists used to sync whole: the phone that saved last won, so a note added on one phone
+   was lost when the other phone, not having pulled it yet, saved after it. Every save of one of
+   them now compares it with what is stored and records beside it when each item last changed
+   (dp.listAt) and when each was deleted (dp.listDel), per list, by id. The pull (mergeList)
+   then merges item by item. Recorded at save time, so no screen has to remember to do it. */
+const LIST_SYNC = ['tasks', 'notes', 'plans', 'projects', 'reminders', 'exercises', 'timeacts', 'events', 'docs', 'timebox', 'goals', 'finaccts', 'fintx', 'finmarks'];
+const LIST_DEL_KEEP = 90 * 864e5;   // long enough to reach every phone that syncs at all
+function listMeta(store) { const v = safeParse(localStorage.getItem(store), {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+function listMetaSave(at, del) {
+  [[at, 'dp.listAt'], [del, 'dp.listDel']].forEach(([m, store]) => {
+    Object.keys(m).forEach(k => { if (!m[k] || typeof m[k] !== 'object' || !Object.keys(m[k]).length) delete m[k]; });
+    safeSet(store, JSON.stringify(m));
+  });
+}
+/* What each list held when this session last saved it, item by item, so a keystroke in a note
+   does not re-read and re-serialise the whole list to find what changed. Checked against the
+   stored text first: a pull or a restore that wrote the list since makes it rebuild. */
+const _listSeen = {};
+function listItemsOf(raw) { return idJSON(safeParse(raw, [])); }
+function idJSON(v) {
+  const m = new Map();
+  if (Array.isArray(v)) v.forEach(x => { if (x && x.id != null) m.set(String(x.id), JSON.stringify(x)); });
+  return m;
+}
+function objOf(v) { return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+/* `when` is the stamp for what changed; it is now unless the list is adopted whole from an
+   older app's save (applyRemoteState), when it is the time that phone saved. */
+function listSave(store, list, when) {
+  if (!Array.isArray(list)) return safeSet(store, JSON.stringify(list));
+  const raw = localStorage.getItem(store);
+  const prev = _listSeen[store] && _listSeen[store].raw === raw ? _listSeen[store].items : listItemsOf(raw);
+  const items = new Map();
+  const out = '[' + list.map(x => {
+    const s = JSON.stringify(x);
+    if (x && x.id != null) items.set(String(x.id), s);
+    return s === undefined ? 'null' : s;
+  }).join(',') + ']';
+  const ok = safeSet(store, out);
+  if (!ok) return ok;
+  _listSeen[store] = { raw: out, items };
+  const changed = [...items.keys()].filter(id => prev.get(id) !== items.get(id));
+  const gone = [...prev.keys()].filter(id => !items.has(id));
+  if (changed.length || gone.length) {
+    const key = store.slice(3), now = Date.now(), t = +when || now, at = listMeta('dp.listAt'), del = listMeta('dp.listDel');
+    if (key === 'plans') planPartsSave(at, del, list, prev, changed, gone, t);   // before the plan stamps move
+    const a = at[key] || (at[key] = {}), d = del[key] || (del[key] = {});
+    changed.forEach(id => { a[id] = t; delete d[id]; });
+    gone.forEach(id => { d[id] = t; delete a[id]; });
+    Object.keys(d).forEach(id => { if (now - d[id] > LIST_DEL_KEEP) delete d[id]; });
+    listMetaSave(at, del);
+  }
+  return ok;
+}
+/* JSON with every object's keys in sorted order: the same data saved by two phones can list its
+   keys in a different order, and a plain string compare would call that a difference on every
+   pull, sending a push from each phone in turn, forever. */
+/* A list adopted whole from an older app's save (no stamps in it). An item it changed is
+   stamped at that save. An item it lacks is dropped UNLESS this phone's stamp for it is newer
+   than that save: the old phone cannot have seen it, so it is an addition, not a delete. An
+   older one may be a delete or an addition the old phone never pulled — the data cannot say —
+   so it goes with no delete record: the other v253 phone, which still holds it stamped, brings
+   it back. A resurrected delete beats a lost addition. (Review 5: recording deletes here lost
+   an item added after the old phone's last pull, on every phone.) */
+function adoptList(store, list, when) {
+  const prev = listItemsOf(localStorage.getItem(store)), key = store.slice(3);
+  const at = listMeta('dp.listAt'), del = listMeta('dp.listDel'), a = at[key] || (at[key] = {}), d = del[key] || (del[key] = {});
+  const out = list.slice(), seen = new Set(out.map(x => x && x.id != null ? String(x.id) : ''));
+  safeParse(localStorage.getItem(store), []).forEach(x => { const id = x && x.id != null ? String(x.id) : ''; if (id && !seen.has(id) && a[id] > when) out.push(x); });
+  const ok = safeSet(store, JSON.stringify(out));
+  if (!ok) return ok;
+  listItemsOf(localStorage.getItem(store)).forEach((v, id) => { if (prev.get(id) !== v) { a[id] = when; delete d[id]; } });
+  prev.forEach((v, id) => { if (!(a[id] > when) && !listItemsOf(localStorage.getItem(store)).has(id)) delete a[id]; });
+  listMetaSave(at, del);
+  return ok;
+}
+function canonJSON(v) {
+  return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.keys(x).sort().reduce((o, key) => { o[key] = x[key]; return o; }, {}) : x);
+}
+/* Merge one list from the other phone into this one's. An item one side changed later wins. An
+   item on one side only is new to the other, unless a side deleted it and nobody changed it
+   after. Items with no stamp on either side are older than the stamps, from a time when missing
+   could still mean deleted, so for those the old rule decides: the side that saved last. The
+   side that saved last also sets the order; the other side's new items go after the item they
+   followed there. `both(l, r, remoteWins)`, when given, builds the item from both sides' copies
+   instead of picking one (a plan: see mergePlans). */
+function mergeList(local, remote, la, ra, ld, rd, remoteNewer, both) {
+  const now = Date.now(), del = {};
+  [ld, rd].forEach(d => Object.keys(d).forEach(id => { const t = +d[id] || 0; if (t > (del[id] || 0) && now - t <= LIST_DEL_KEEP) del[id] = t; }));
+  const idOf = x => x && x.id != null ? String(x.id) : null;
+  const L = new Map(), R = new Map();
+  local.forEach(x => { const id = idOf(x); if (id && !L.has(id)) L.set(id, x); });
+  remote.forEach(x => { const id = idOf(x); if (id && !R.has(id)) R.set(id, x); });
+  const at = {};
+  const pick = id => {
+    const l = L.get(id), r = R.get(id), sl = +la[id] || 0, sr = +ra[id] || 0, s = Math.max(sl, sr);
+    if (del[id] && del[id] >= s) return null;
+    if ((!l || !r) && !s && !l !== remoteNewer) return null;
+    if (s) at[id] = s;
+    if (!l) return r;
+    if (!r) return l;
+    if (both) return both(l, r, sr > sl || (sr === sl && remoteNewer));
+    return sr > sl ? r : sl > sr ? l : remoteNewer ? r : l;
+  };
+  const first = remoteNewer ? remote : local, second = remoteNewer ? local : remote;
+  const seen = new Set(), out = [];
+  first.forEach(x => {
+    const id = idOf(x);
+    if (!id) { out.push(x); return; }
+    if (seen.has(id)) return;
+    seen.add(id);
+    const v = pick(id); if (v) out.push(v);
+  });
+  const placed = new Set(out.map(idOf)), after = new Map();
+  let anchor = '';
+  second.forEach(x => {
+    const id = idOf(x); if (!id) return;
+    if (seen.has(id)) { if (placed.has(id)) anchor = id; return; }
+    seen.add(id);
+    const v = pick(id); if (!v) return;
+    if (!after.has(anchor)) after.set(anchor, []);
+    after.get(anchor).push(v);
+  });
+  const list = (after.get('') || []).slice();
+  out.forEach(x => { list.push(x); const id = idOf(x); if (id && after.has(id)) list.push(...after.get(id)); });
+  return { list, at, del };
+}
+
+/* ---------- A plan's checklist syncs item by item too ----------
+   A plan is ONE item of dp.plans, so a tick on each phone lost one of them: the later save of
+   the whole plan won. Its checklist items and its own fields (name, colour) now carry stamps of
+   their own, beside the list's:
+     dp.listAt.planItems[plan][item]   when that checklist item last changed
+     dp.listDel.planItems[plan][item]  when it was deleted
+     dp.listAt.planFields[plan]        when the plan's own fields last changed (0: not since this
+                                       phone began stamping them — the marker that it has)
+   dp.listAt.plans[plan] still moves on every change inside the plan, so an older app version
+   keeps merging whole plans exactly as before. */
+function planItemsOf(p) { return p && Array.isArray(p.items) ? p.items : []; }
+function planFieldsJSON(p) { return JSON.stringify(Object.assign({}, p, { items: undefined })); }
+/* Called by listSave with the plans that changed and went. The first change to a plan since its
+   parts had stamps gives the parts it did NOT change the whole-plan stamp they had, so they stay
+   exactly as new as planSide said they were. */
+function planPartsSave(at, del, list, prev, changed, gone, now) {
+  const PI = objOf(at.planItems), PD = objOf(del.planItems), PF = objOf(at.planFields);
+  const byId = new Map(list.filter(p => p && p.id != null).map(p => [String(p.id), p]));
+  changed.forEach(pid => {
+    const p = byId.get(pid), was = safeParse(prev.get(pid), null);
+    const old = pid in PF ? 0 : +objOf(at.plans)[pid] || 0;
+    if (!was || planFieldsJSON(was) !== planFieldsJSON(p)) PF[pid] = now;
+    else if (!(pid in PF)) PF[pid] = old;
+    const a = objOf(PI[pid]), d = objOf(PD[pid]), before = idJSON(planItemsOf(was));
+    idJSON(planItemsOf(p)).forEach((s, id) => {
+      if (before.get(id) !== s) { a[id] = now; delete d[id]; } else if (old) a[id] = old;
+      before.delete(id);
+    });
+    before.forEach((s, id) => { d[id] = now; delete a[id]; });
+    Object.keys(d).forEach(id => { if (now - d[id] > LIST_DEL_KEEP) delete d[id]; });
+    PI[pid] = a; PD[pid] = d;
+  });
+  gone.forEach(pid => { delete PI[pid]; delete PD[pid]; delete PF[pid]; });
+  [PI, PD].forEach(m => Object.keys(m).forEach(pid => { if (!Object.keys(m[pid]).length) delete m[pid]; }));
+  at.planItems = PI; del.planItems = PD; at.planFields = PF;
+}
+/* One side's stamps for one plan's parts. A side with none for it (an older app version, or a
+   plan not changed since the update) has only its whole-plan stamp, and that stands for every
+   part: each item it holds changed then, and each it lacks was deleted then. Between two such
+   sides that is the old whole-plan rule; against a side with stamps, it is that rule item by item. */
+function planSide(A, D, pid, p, other) {
+  const F = objOf(A.planFields);
+  if (pid in F) return { at: objOf(objOf(A.planItems)[pid]), del: objOf(objOf(D.planItems)[pid]), f: +F[pid] || 0 };
+  const t = +objOf(A.plans)[pid] || 0, at = {}, del = {};
+  if (t) {
+    planItemsOf(p).forEach(x => { if (x && x.id != null) at[x.id] = t; });
+    planItemsOf(other).forEach(x => { if (x && x.id != null && !(x.id in at)) del[x.id] = t; });
+  }
+  return { at, del, f: t };
+}
+/* mergeList for dp.plans: a plan both phones hold is merged part by part — its checklist with
+   mergeList (newer stamp per item, a delete beats older edits, the side whose plan changed last
+   sets the order) and its own fields by their stamp. A plan only one side holds keeps that side's
+   part stamps. LA/RA/LD/RD are the whole dp.listAt/dp.listDel maps of each side. */
+function mergePlans(local, remote, LA, RA, LD, RD, remoteNewer) {
+  const parts = { at: {}, del: {}, f: {} }, merged = new Set();
+  const both = (l, r, rWins) => {
+    const pid = String(l.id), L = planSide(LA, LD, pid, l, r), R = planSide(RA, RD, pid, r, l);
+    const m = mergeList(planItemsOf(l), planItemsOf(r), L.at, R.at, L.del, R.del, rWins);
+    const p = Object.assign({}, R.f > L.f || (R.f === L.f && rWins) ? r : l);
+    if ('items' in l || 'items' in r) p.items = m.list;
+    merged.add(pid); parts.f[pid] = Math.max(L.f, R.f);
+    if (Object.keys(m.at).length) parts.at[pid] = m.at;
+    if (Object.keys(m.del).length) parts.del[pid] = m.del;
+    return p;
+  };
+  const m = mergeList(local, remote, objOf(LA.plans), objOf(RA.plans), objOf(LD.plans), objOf(RD.plans), remoteNewer, both);
+  const mine = idJSON(local);
+  m.list.forEach(p => {
+    const pid = p && p.id != null ? String(p.id) : null;
+    if (!pid || merged.has(pid)) return;
+    const [A, D] = mine.has(pid) ? [LA, LD] : [RA, RD], F = objOf(A.planFields);
+    if (!(pid in F)) return;
+    parts.f[pid] = +F[pid] || 0;
+    const a = objOf(objOf(A.planItems)[pid]), d = objOf(objOf(D.planItems)[pid]);
+    if (Object.keys(a).length) parts.at[pid] = a;
+    if (Object.keys(d).length) parts.del[pid] = d;
+  });
+  m.parts = parts;
+  return m;
+}
+
 /* ---------- Storage ---------- */
 const DB = {
   entries() { return safeParse(localStorage.getItem('dp.entries'), {}); },
+  entriesRO() { return roParse('dp.entries', {}); },   // read-only: see roParse
   // Returns false when the write failed (quota). Callers that tell the user "Saved" have to
   // know — a full phone used to show "Saved 🎉" over a write that never landed.
   saveEntries(e) { const ok = safeSet('dp.entries', JSON.stringify(e)); pushState(); return ok; },
@@ -272,42 +519,44 @@ const DB = {
   putEntry(date, data) { const e = this.entries(); e[date] = data; return this.saveEntries(e); },
 
   tasks() { return safeParse(localStorage.getItem('dp.tasks'), []); },
-  saveTasks(t) { const ok = safeSet('dp.tasks', JSON.stringify(t)); pushState(); return ok; },
+  saveTasks(t) { const ok = listSave('dp.tasks', t); pushState(); return ok; },
 
   exercises() { const v = safeParse(localStorage.getItem('dp.exercises'), null); return Array.isArray(v) ? v : DEFAULT_EXERCISES.slice(); },
-  saveExercises(x) { const ok = safeSet('dp.exercises', JSON.stringify(x)); pushState(); return ok; },
+  saveExercises(x) { const ok = listSave('dp.exercises', x); pushState(); return ok; },
   gym() { return safeParse(localStorage.getItem('dp.gym'), {}); },
-  saveGym(g) { const ok = safeSet('dp.gym', JSON.stringify(g)); pushState(); return ok; },
+  // Every gym write goes through here, so every change is stamped (gymStamp) for the sync merge.
+  saveGym(g) { const prev = this.gym(), ok = safeSet('dp.gym', JSON.stringify(g)); if (ok) gymStamp(g, prev); pushState(); return ok; },
   gymDay(date) { return this.gym()[date] || { done: {}, log: {} }; },
   putGymDay(date, d) { const g = this.gym(); g[date] = d; return this.saveGym(g); },
 
   reminders() { return safeParse(localStorage.getItem('dp.reminders'), []); },
-  saveReminders(r) { const ok = safeSet('dp.reminders', JSON.stringify(r)); pushState(); return ok; },
+  saveReminders(r) { const ok = listSave('dp.reminders', r); pushState(); return ok; },
 
   notes() { return safeParse(localStorage.getItem('dp.notes'), []); },
-  saveNotes(n) { const ok = safeSet('dp.notes', JSON.stringify(n)); pushState(); return ok; },
+  saveNotes(n) { const ok = listSave('dp.notes', n); pushState(); return ok; },
 
   plans() { return safeParse(localStorage.getItem('dp.plans'), []); },
-  savePlans(p) { const ok = safeSet('dp.plans', JSON.stringify(p)); pushState(); return ok; },
+  savePlans(p) { const ok = listSave('dp.plans', p); pushState(); return ok; },
 
   projects() { return safeParse(localStorage.getItem('dp.projects'), []); },
-  saveProjects(p) { const ok = safeSet('dp.projects', JSON.stringify(p)); pushState(); return ok; },
+  saveProjects(p) { const ok = listSave('dp.projects', p); pushState(); return ok; },
 
   docs() { return safeParse(localStorage.getItem('dp.docs'), []); },
-  saveDocs(d) { const ok = safeSet('dp.docs', JSON.stringify(d)); pushState(); syncDocs(); return ok; },
+  saveDocs(d) { const ok = listSave('dp.docs', d); pushState(); syncDocs(); return ok; },
 
   events() { return safeParse(localStorage.getItem('dp.events'), []); },
-  saveEvents(x) { const ok = safeSet('dp.events', JSON.stringify(x)); pushState(); syncEvents(); return ok; },
+  saveEvents(x) { const ok = listSave('dp.events', x); pushState(); syncEvents(); return ok; },
 
   pomo() { return safeParse(localStorage.getItem('dp.pomo'), null); },
   savePomo(p) { const ok = safeSet('dp.pomo', JSON.stringify(p)); pushState(); return ok; },
   timebox() { return safeParse(localStorage.getItem('dp.timebox'), []); },
-  saveTimebox(t) { const ok = safeSet('dp.timebox', JSON.stringify(t)); pushState(); return ok; },
+  saveTimebox(t) { const ok = listSave('dp.timebox', t); pushState(); return ok; },
 
   timelog() { return safeParse(localStorage.getItem('dp.timelog'), []); },
+  timelogRO() { return roParse('dp.timelog', []); },   // read-only: see roParse
   saveTimelog(t) { const ok = safeSet('dp.timelog', JSON.stringify(t)); pushState(); syncTimelog(); return ok; },
   timeacts() { return safeParse(localStorage.getItem('dp.timeacts'), []); },   // custom activities
-  saveTimeacts(a) { const ok = safeSet('dp.timeacts', JSON.stringify(a)); pushState(); return ok; },
+  saveTimeacts(a) { rememberActNames(a); const ok = listSave('dp.timeacts', a); pushState(); return ok; },
 
   settings() { return Object.assign({ syncUrl: '', reminderTime: '', name: '' }, safeParse(localStorage.getItem('dp.settings'), {})); },
   saveSettings(s) { const ok = safeSet('dp.settings', JSON.stringify(s)); return ok; },
@@ -420,7 +669,7 @@ function toast(msg, isErr) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'toast show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.className = 'toast', 2200);
+  toastTimer = setTimeout(() => t.className = 'toast', Math.min(7000, Math.max(2200, String(msg).length * 60)));   // long enough to read
 }
 
 /* ---------- Streaks ---------- */
@@ -433,7 +682,7 @@ function toast(msg, isErr) {
    Deliberately conservative: a lone zero on an auto-mirrored counter is not content, and an
    all-false habits map is not content — but a SKIP (0) is, because choosing to skip is a
    choice you tapped. */
-const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample'];
+const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample', 'habitsAt'];
 function entryHasContent(en) {
   if (!en) return false;
   for (const k of Object.keys(en)) {
@@ -452,11 +701,11 @@ function entryHasContent(en) {
   return false;
 }
 function contentDates(ents) {
-  const e = ents || DB.entries();
+  const e = ents || DB.entriesRO();
   return Object.keys(e).filter(d => entryHasContent(e[d])).sort();
 }
 function loggedStreak() {
-  const e = DB.entries(); let n = 0; let cur = todayStr();
+  const e = DB.entriesRO(); let n = 0; let cur = todayStr();
   // allow today to be unlogged without breaking the streak (count from yesterday)
   if (!entryHasContent(e[cur])) cur = addDays(cur, -1);
   while (entryHasContent(e[cur])) { n++; cur = addDays(cur, -1); }
@@ -557,7 +806,7 @@ function hFrac(entry, key) {
   return hVal(entry, key) === H_DONE ? 1 : 0;
 }
 function habitStreak(key) {
-  const e = DB.entries(); let n = 0; let cur = todayStr();
+  const e = DB.entriesRO(); let n = 0; let cur = todayStr();
   // today may be unlogged without breaking the run
   if (hVal(e[cur], key) !== H_DONE) cur = addDays(cur, -1);
   for (;;) {
@@ -675,8 +924,9 @@ async function pisPush() {
 }
 
 /* ---------- Multi-device sync: full-state push + JSONP pull ----------
-   The sync link IS the login. Whichever device saved most recently wins;
-   the app pulls on open so you see the latest before editing. */
+   The sync link IS the login. The app pulls on open so you see the latest before editing,
+   and merges rather than replaces: days and habits by date and habit, lists item by item
+   (v253), so changes made on two devices both survive; the newer change wins per item. */
 let pushTimer;
 function pushState(now) {
   const url = DB.settings().syncUrl; if (!url) return;
@@ -698,20 +948,73 @@ function pushState(now) {
       finaccts: finAccts(), fintx: finTx(), finmarks: finMarks(),
       finbudget: finBudgets(), fincats: safeParse(localStorage.getItem('dp.fincats'), []), finset: finSet(),
       gapskip: safeParse(localStorage.getItem('dp.gapskip'), {}),
-      awards: safeParse(localStorage.getItem('dp.awards'), {}) };
+      awards: safeParse(localStorage.getItem('dp.awards'), {}),
+      timelogDel: timelogDels(), listAt: listMeta('dp.listAt'), listDel: listMeta('dp.listDel'), gymAt: listMeta('dp.gymAt') };
+    _pushPending = null;
     fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) }).catch(() => {});
   };
-  now ? send() : (pushTimer = setTimeout(send, 1200));
+  if (now) send(); else { _pushPending = send; pushTimer = setTimeout(send, 1200); }
 }
+/* Send a debounced push now — when the app is being hidden or closed. Android can kill the
+   WebView any time after that, and a push still waiting out its 1.2 s never went. */
+let _pushPending = null;
+function flushPush() { if (!_pushPending) return; clearTimeout(pushTimer); const f = _pushPending; _pushPending = null; f(); }
+/* Which copy of the Sheet script answered. Code.gs passes its SCRIPT_VERSION as a second
+   argument to the pull; a copy pasted before there were versions passes none, and is version 1.
+   A fix to the script only reaches a sheet when its owner pastes it again, and nothing told them
+   to, so Settings says so (the Backup & restore row, and the sync card inside it) when the copy is
+   older than this app expects. Kept per
+   link (a new link starts fresh) and per device, so it is never synced or backed up. */
+const SHEET_SCRIPT = 2;
+function sheetScriptSeen(url, meta) {
+  const v = (meta && +meta.script) || 1;
+  const prev = safeParse(localStorage.getItem('dp.sheetScript'), null);
+  safeSet('dp.sheetScript', JSON.stringify({ url, v }));
+  if (v < SHEET_SCRIPT && !(prev && prev.url === url && prev.v === v)) toast('Your Sheet script is out of date. Settings ▸ Backup & restore shows how to update it.');   // once, not on every open
+}
+function sheetScriptOld(url) {
+  const seen = safeParse(localStorage.getItem('dp.sheetScript'), null);
+  return !!(url && seen && seen.url === url && seen.v < SHEET_SCRIPT);
+}
+/* done(ok, why) runs exactly once. A failed pull says why, so nobody is told "Synced ✅" when
+   nothing was reached:
+     offline     the phone has no connection
+     unreachable the link did not load: wrong link, deleted script, access not "Anyone"
+     unreadable  it loaded but never called back: a reply that does not parse (a _State the
+                 Sheet broke, a very old script), or a state the merge could not take
+     timeout     no answer in PULL_WAIT; Apps Script can take seconds to wake, not this long
+   Before, the last two never called done at all, so the restore screens sat on "Connecting…". */
+const PULL_WAIT = 30000;
 function pullState(done) {
-  const url = DB.settings().syncUrl; if (!url) { done && done(false); return; }
+  const url = DB.settings().syncUrl; if (!url) { done && done(false, 'no-link'); return; }
   const cb = 'dpcb' + Date.now();
   const script = document.createElement('script');
-  const cleanup = () => { delete window[cb]; script.remove(); };
-  window[cb] = (remote) => { cleanup(); applyRemoteState(remote); done && done(true); };
-  script.onerror = () => { cleanup(); done && done(false); };
+  let settled = false;
+  const finish = (ok, why) => {
+    if (settled) return; settled = true; _pullsOpen--; _pullEnded = Date.now();
+    clearTimeout(timer); script.remove();
+    // an answer that turns up after a failure must find something to call, or it is an error
+    if (ok) delete window[cb]; else window[cb] = () => {};
+    done && done(ok, why);
+  };
+  window[cb] = (remote, meta) => {   // finish() swaps this out, so it never runs after settling
+    sheetScriptSeen(url, meta);
+    try { applyRemoteState(remote); }
+    catch (e) { reportCrash('sync pull: ' + (e && e.message || e), 'applyRemoteState'); finish(false, 'unreadable'); return; }
+    finish(true);
+  };
+  script.onerror = () => finish(false, navigator.onLine === false ? 'offline' : 'unreachable');
+  script.onload = () => finish(false, 'unreadable');   // it ran, and the callback above did not
+  const timer = setTimeout(() => finish(false, 'timeout'), PULL_WAIT);
+  _pullsOpen++;
   script.src = url + (url.includes('?') ? '&' : '?') + 'type=pull&callback=' + cb + '&t=' + Date.now();
   document.body.appendChild(script);
+}
+function syncFailMsg(why) {
+  return why === 'offline' ? 'You are offline, so nothing synced. It will when you open Daylog online.'
+    : why === 'timeout' ? 'Your Sheet did not answer in time. Try Sync now again in a minute.'
+    : why === 'unreadable' ? 'Your Sheet answered, but its copy could not be read. Update the Sheet script (see the setup page).'
+    : 'Could not reach your Sheet. Check the link ends in /exec and the script is deployed for Anyone.';
 }
 // Merge remote into local so NOTHING is lost on either device:
 //  entries  -> by date, newest updatedAt wins
@@ -742,12 +1045,83 @@ function remoteSectionOk(store, value) {
   return Array.isArray(cur) === Array.isArray(value);              // a list must stay a list
 }
 
+/* Habits merge per habit, newest change first. The old rule was a union ("never drop a tick from
+   either side"), but clearing a habit deletes its key, so a habit un-ticked on one phone came back
+   from the other phone's older tick on the next sync. Every habit change now stamps
+   habitsAt[key]. A side that never touched a habit has no say about it, so a stale machine write
+   (gym, time summary) still cannot drop a tick. An entry from an older app version has no stamps:
+   its updatedAt stands in for the habits it holds. */
+function mergeHabits(a, b) {
+  const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};   // a day with habits: "yes" (bad data) must not abort the whole pull
+  const ha = obj(a && a.habits), hb = obj(b && b.habits), ta = obj(a && a.habitsAt), tb = obj(b && b.habitsAt);
+  const stamp = (e, h, t, k) => +t[k] || (k in h ? (Date.parse(e.updatedAt) || 1) : 0);
+  const habits = {}, habitsAt = {};
+  new Set([...Object.keys(ha), ...Object.keys(hb), ...Object.keys(ta), ...Object.keys(tb)]).forEach(k => {
+    const sa = stamp(a, ha, ta, k), sb = stamp(b, hb, tb, k);
+    const win = sb > sa ? hb : sa > sb ? ha : (k in hb ? hb : ha);   // a tie keeps a value rather than a gap
+    if (k in win) habits[k] = win[k];
+    const s = Math.max(+ta[k] || 0, +tb[k] || 0); if (s) habitsAt[k] = s;
+  });
+  const out = { habits };
+  if (Object.keys(habitsAt).length) out.habitsAt = habitsAt;
+  return out;
+}
+/* ---------- Gym days sync tick by tick ----------
+   dp.gym merged as a union: a tick on either phone was kept, so un-ticking an exercise, or
+   changing what you typed against it, came back from the other phone's older copy. Every save
+   (DB.saveGym) now records when each tick and each typed log last changed, in dp.gymAt —
+   { date: { done: { key: when }, log: { key: when } } } — and the pull (gymMerge) takes the
+   newer one per key. */
+const GYM_PARTS = ['done', 'log'];
+function gymStamp(next, prev) {
+  const at = listMeta('dp.gymAt'), P = objOf(prev), now = Date.now(); let hit = false;
+  Object.keys(objOf(next)).forEach(d => GYM_PARTS.forEach(f => {
+    const nv = objOf(objOf(next[d])[f]), pv = objOf(objOf(P[d])[f]);
+    new Set([...Object.keys(nv), ...Object.keys(pv)]).forEach(k => {
+      if (nv[k] === pv[k]) return;
+      const s = at[d] = objOf(at[d]); (s[f] = objOf(s[f]))[k] = now; hit = true;
+    });
+  }));
+  if (hit) safeSet('dp.gymAt', JSON.stringify(at));
+}
+/* The other phone's gym days into this one's: per date, per exercise, the tick and the log
+   apart. The newer stamp wins, an un-tick or a cleared log included. A side that never touched
+   a key has no say about it; a key neither side has stamped (older than the stamps) keeps the
+   old union, which never drops a tick or a log. A state from an older app version has no gymAt
+   at all, so the union again — except where this phone changed the key after that state was
+   saved (it cannot hold anything newer), and what the union does take from it is stamped with
+   when it was saved. */
+function gymMerge(local, remote, la, ra, touched) {
+  const stamped = !!ra && typeof ra === 'object' && !Array.isArray(ra);
+  const gym = {}, at = {};
+  new Set([...Object.keys(local), ...Object.keys(remote)]).forEach(d => {
+    const l = objOf(local[d]), r = objOf(remote[d]), day = Object.assign({}, r, l), dat = {};
+    GYM_PARTS.forEach(f => {
+      const lv = objOf(l[f]), rv = objOf(r[f]), ls = objOf(objOf(la[d])[f]), rs = stamped ? objOf(objOf(ra[d])[f]) : {}, v = {}, s = {};
+      new Set([...Object.keys(lv), ...Object.keys(rv), ...Object.keys(ls), ...Object.keys(rs)]).forEach(k => {
+        const gain = !!rv[k] && !lv[k];   // what the old union would take from the other phone
+        const a = +ls[k] || 0, b = stamped ? +rs[k] || 0 : gain ? +touched || 0 : 0;
+        const win = b > a ? rv : a > b ? lv : gain || !(k in lv) ? rv : lv;   // a tie keeps a value rather than a gap
+        if (k in win) v[k] = win[k];
+        if (Math.max(a, b)) s[k] = Math.max(a, b);
+      });
+      if (f in l || f in r) day[f] = v;
+      if (Object.keys(s).length) dat[f] = s;
+    });
+    gym[d] = day;
+    if (Object.keys(dat).length) at[d] = dat;
+  });
+  return { gym, at };
+}
 function applyRemoteState(remote) {
+  if (_wiped) return;   // everything was just erased on purpose; the reload is coming
   flushAutosave();   // merge what was just typed, rather than re-render it away
+  flushGymSave();    // …in the Gym too: a late save would write back the day as it was before the pull
   if (!remote || !remote.touched) return;            // nothing in the cloud yet
   const localTouched = +(localStorage.getItem('dp.touched') || 0);
   const remoteNewer = remote.touched > localTouched; // the other device changed more recently
   let changed = false;
+  let remoteBehind = false;   // this phone holds something the Sheet's copy lacks
   const skippedSections = [];
 
   // Entries: FIELD-LEVEL merge by date. Newest updatedAt wins for shared fields,
@@ -763,42 +1137,55 @@ function applyRemoteState(remote) {
       const rNewer = (r.updatedAt || '') >= (l.updatedAt || '');
       const older = rNewer ? l : r, newer = rNewer ? r : l;
       const merged = Object.assign({}, older, newer);          // newer wins shared keys; older fills any gaps
-      merged.habits = Object.assign({}, older.habits || {}, newer.habits || {});   // never drop a tick from either side
-      if (JSON.stringify(merged) !== JSON.stringify(l)) { local[d] = merged; changed = true; }
+      // per habit: the newest change wins, an un-tick included. A day with no habits on either
+      // side gets none: an empty one added here made it differ from both phones' copies.
+      if (l.habits || r.habits || l.habitsAt || r.habitsAt) Object.assign(merged, mergeHabits(l, r));
+      const ms = JSON.stringify(merged);
+      if (ms !== JSON.stringify(l)) { local[d] = merged; changed = true; }
+      if (ms !== JSON.stringify(r) && canonJSON(merged) !== canonJSON(r)) remoteBehind = true;
     });
+    if (Object.keys(local).some(d => !(d in remote.entries))) remoteBehind = true;
     safeSet('dp.entries', JSON.stringify(local));
   }
-  // Gym: merge by date, union of done/log — never lose a workout.
+  // Gym: per date, per exercise, newest change first (see gymMerge).
   if (remote.gym && !(typeof remote.gym === 'object' && !Array.isArray(remote.gym))) skippedSections.push('gym');
   else if (remote.gym) {
-    const local = DB.gym();
-    Object.keys(remote.gym).forEach(d => {
-      if (!local[d]) { local[d] = remote.gym[d]; changed = true; return; }
-      const ld = local[d], rd = remote.gym[d];
-      Object.keys(rd.done || {}).forEach(k => { if (rd.done[k] && !ld.done[k]) { ld.done[k] = true; changed = true; } });
-      Object.keys(rd.log || {}).forEach(k => { if (rd.log[k] && !ld.log[k]) { ld.log[k] = rd.log[k]; changed = true; } });
-    });
-    safeSet('dp.gym', JSON.stringify(local));
+    const local = objOf(DB.gym()), la = listMeta('dp.gymAt');
+    const m = gymMerge(local, remote.gym, la, remote.gymAt, remote.touched);
+    if (canonJSON(m.gym) !== canonJSON(local)) { safeSet('dp.gym', JSON.stringify(m.gym)); changed = true; }
+    if (canonJSON(m.at) !== canonJSON(la)) safeSet('dp.gymAt', JSON.stringify(m.at));
+    if (canonJSON(m.gym) !== canonJSON(remote.gym) || canonJSON(m.at) !== canonJSON(objOf(remote.gymAt))) remoteBehind = true;
   }
   // Time log: merge by segment id, newer `upd` wins — a timer started on either device survives.
-  // Deletions: when the other device saved more recently, drop local segments it no longer has
-  // (unless ours is newer than its save — that's a fresh local segment it hasn't seen yet).
+  // Deletions travel as tombstones (dp.timelogDel, id → when). "Missing on the side that saved
+  // last" used to mean "deleted": a block the other phone had never seen — a running timer not yet
+  // pushed — vanished on the next pull, and a deleted block came back whenever the other phone
+  // saved later. Missing now only means "not seen yet"; a block goes only if a side deleted it
+  // (and nobody edited it after). A state pushed by an older app version has no tombstones, so
+  // for that one the old rule still applies, or its deletions would never arrive.
   if (remote.timelog && !(Array.isArray(remote.timelog))) skippedSections.push('timelog');
   else if (remote.timelog) {
     const local = DB.timelog();
     const byId = {}; local.forEach(s => byId[s.id] = s);
     const remoteIds = new Set();
     remote.timelog.forEach(r => {
+      if (!r || !r.id) return;
       remoteIds.add(r.id);
       const l = byId[r.id];
       if (!l || (r.upd || 0) > (l.upd || 0)) { byId[r.id] = r; changed = true; }
     });
+    const dels = timelogDels(), rdels = remote.timelogDel && typeof remote.timelogDel === 'object' ? remote.timelogDel : null;
+    if (rdels) Object.keys(rdels).forEach(id => { if (+rdels[id] > (dels[id] || 0)) dels[id] = +rdels[id]; });
+    // Records older than the window go here too, or the other phone sends back every record
+    // timelogForget dropped, with one extra push each time, for ever.
+    const keepFrom = Date.now() - LIST_DEL_KEEP;
+    Object.keys(dels).forEach(id => { if (!(dels[id] >= keepFrom)) delete dels[id]; });
     let merged = Object.values(byId);
-    if (remoteNewer) {
-      const before = merged.length;
-      merged = merged.filter(s => remoteIds.has(s.id) || (s.upd || 0) > remote.touched);
-      if (merged.length !== before) changed = true;
-    }
+    const before = merged.length;
+    merged = merged.filter(s => !(dels[s.id] && dels[s.id] >= (s.upd || 0)));
+    if (remoteNewer && !rdels) merged = merged.filter(s => remoteIds.has(s.id) || (s.upd || 0) > remote.touched);
+    if (merged.length !== before) changed = true;
+    safeSet('dp.timelogDel', JSON.stringify(dels));
     merged.sort((a, b) => a.start - b.start);
     // Guard: two devices can each have an open (end==null) segment. Keep only the
     // latest as running; close the earlier ones at the next segment's start so time
@@ -809,19 +1196,52 @@ function applyRemoteState(remote) {
       for (let i = 0; i < open.length - 1; i++) { open[i].end = open[i + 1].start > open[i].start ? open[i + 1].start : open[i].start; open[i].upd = Date.now(); }
       changed = true;
     }
+    const rById = {}; remote.timelog.forEach(r => { if (r && r.id) rById[r.id] = r; });
+    if (merged.some(s => !rById[s.id] || (rById[s.id].upd || 0) !== (s.upd || 0)) ||
+        Object.keys(dels).some(id => dels[id] !== +(rdels || {})[id])) remoteBehind = true;
     safeSet('dp.timelog', JSON.stringify(merged));
   }
-  // Tasks / Notes / Reminders / Exercises are LISTS that get completed, edited, reordered, deleted —
-  // a union-of-ids would never propagate those. So when the other device changed more recently,
-  // adopt its whole list (so done/edit/reorder/delete all sync). Local-newer keeps local.
+  // Tasks, notes, money and the other lists with ids: item by item (see mergeList), whichever
+  // phone saved last. A state from an older app version has no stamps, so for that one the old
+  // whole-list rule below still applies, or its edits and deletes would never arrive.
+  const itemwise = !!remote.listAt && typeof remote.listAt === 'object' && !Array.isArray(remote.listAt);
+  if (itemwise) {
+    const at = listMeta('dp.listAt'), del = listMeta('dp.listDel');
+    const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    const rdel = obj(remote.listDel);
+    LIST_SYNC.forEach(key => {
+      const store = 'dp.' + key;
+      if (!remote[key]) return;
+      if (!Array.isArray(remote[key]) || !remoteSectionOk(store, remote[key])) { skippedSections.push(key); return; }
+      const cur = safeParse(localStorage.getItem(store), null);
+      const local = Array.isArray(cur) ? cur : key === 'exercises' ? DB.exercises() : [];
+      const m = key === 'plans' ? mergePlans(local, remote[key], at, remote.listAt, del, rdel, remoteNewer)
+        : mergeList(local, remote[key], obj(at[key]), obj(remote.listAt[key]), obj(del[key]), obj(rdel[key]), remoteNewer);
+      if (key === 'timeacts') rememberActNames(remote[key]);   // deleted on the other phone
+      const s = JSON.stringify(m.list);
+      if (s !== (localStorage.getItem(store) || 'null')) { safeSet(store, s); changed = true; }
+      if ((s !== JSON.stringify(remote[key]) && canonJSON(m.list) !== canonJSON(remote[key])) ||
+          Object.keys(m.del).some(id => m.del[id] !== +obj(rdel[key])[id])) remoteBehind = true;
+      at[key] = m.at; del[key] = m.del;
+      if (!m.parts) return;
+      // a plan's deleted checklist items: the Sheet must have them, or the other phone keeps them
+      if (canonJSON(m.parts.del) !== canonJSON(obj(rdel.planItems))) remoteBehind = true;
+      at.planItems = m.parts.at; del.planItems = m.parts.del; at.planFields = m.parts.f;
+    });
+    listMetaSave(at, del);
+  }
+  // Settings-like stores (and every list, from an older app version): when the other device
+  // changed more recently, adopt its whole copy. Local-newer keeps local.
   if (remoteNewer) {
-    [['tasks', 'dp.tasks'], ['notes', 'dp.notes'], ['plans', 'dp.plans'], ['projects', 'dp.projects'], ['reminders', 'dp.reminders'], ['exercises', 'dp.exercises'], ['timeacts', 'dp.timeacts'], ['events', 'dp.events'], ['docs', 'dp.docs'], ['habitcfg', 'dp.habitcfg'], ['actcfg', 'dp.actcfg'], ['deepcfg', 'dp.deepcfg'], ['gymcfg', 'dp.gymcfg'], ['corecfg', 'dp.corecfg'], ['daycfg', 'dp.daycfg'], ['gymgroups', 'dp.gymgroups'], ['navcfg', 'dp.navcfg'], ['timebox', 'dp.timebox'], ['goals', 'dp.goals'], ['projectnames', 'dp.pjnames'],
-     ['finaccts', 'dp.finaccts'], ['fintx', 'dp.fintx'], ['finmarks', 'dp.finmarks'], ['finbudget', 'dp.finbudget'],
-     ['fincats', 'dp.fincats'], ['finset', 'dp.finset']].forEach(([key, store]) => {
+    [['habitcfg', 'dp.habitcfg'], ['actcfg', 'dp.actcfg'], ['deepcfg', 'dp.deepcfg'], ['gymcfg', 'dp.gymcfg'], ['corecfg', 'dp.corecfg'], ['daycfg', 'dp.daycfg'], ['gymgroups', 'dp.gymgroups'], ['navcfg', 'dp.navcfg'], ['projectnames', 'dp.pjnames'],
+     ['finbudget', 'dp.finbudget'], ['fincats', 'dp.fincats'], ['finset', 'dp.finset'],
+     ...(itemwise ? [] : LIST_SYNC.map(k => [k, 'dp.' + k]))].forEach(([key, store]) => {
       if (!remote[key]) return;
       if (!remoteSectionOk(store, remote[key])) { skippedSections.push(key); return; }
       if (JSON.stringify(remote[key]) !== (localStorage.getItem(store) || 'null')) {
-        safeSet(store, JSON.stringify(remote[key])); changed = true;
+        if (key === 'timeacts' && Array.isArray(remote[key])) rememberActNames(remote[key]);   // deleted on the other phone
+        if (LIST_SYNC.includes(key)) adoptList(store, remote[key], +remote.touched); else safeSet(store, JSON.stringify(remote[key]));
+        changed = true;
       }
     });
   }
@@ -865,6 +1285,11 @@ function applyRemoteState(remote) {
     const curScr = ((document.querySelector('.screen.on') || {}).id || '').replace('s-', '');
     if (curScr && RENDER[curScr]) show(curScr);
     toast('Synced from your other device ⬇️');
+  } else if (localTouched > remote.touched || remoteBehind) {
+    // This phone changed something the Sheet has not got — a save just before the app was killed
+    // never left, or the other phone saved over it without having seen it. Nothing came down,
+    // so nothing else would ever send it.
+    pushState(true);
   }
 }
 
@@ -886,14 +1311,21 @@ function trackedHours(date, actId) {
 }
 // Sleep is special: "last night's sleep" = the FULL sleep segments that END on this date
 // (a 23:00→07:00 night counts 8h toward the morning you woke up — no midnight clipping).
+/* A calendar day's bounds in epoch ms. Never d0 + 86400000: the day the clocks go back is 25
+   hours long and the day they go forward 23, and a fixed 24 h lost an hour off one day's end
+   or counted one on two days. */
+function dayStartMs(ds) { return new Date(ds + 'T00:00:00').getTime(); }
+function dayEndMs(ds) { return new Date(addDays(ds, 1) + 'T00:00:00').getTime(); }
 function trackedSleepHours(date) {
-  const d0 = new Date(date + 'T00:00:00').getTime(), d1 = d0 + 86400000;
+  const d0 = dayStartMs(date), d1 = dayEndMs(date);
   const ms = DB.timelog()
     .filter(s => s.act === 'sleep' && s.end != null && s.end >= d0 && s.end < d1)
     .reduce((sum, s) => sum + Math.min(s.end - s.start, 16 * 3600000), 0);   // cap a segment at 16h (bad edits)
   return ms >= 60000 ? +(ms / 3600000).toFixed(2) : null;
 }
 function fmtH(v) { return v == null ? '' : Math.floor(v) + 'h ' + Math.round((v - Math.floor(v)) * 60) + 'm'; }
+/* When this habit last changed on this day — what the sync merge compares (mergeHabits). */
+function habitTouch(k) { draft.habitsAt = draft.habitsAt || {}; draft.habitsAt[k] = Date.now(); }
 function loadDraft() {
   flushAutosave();
   const existing = DB.entry(logDate);
@@ -977,9 +1409,14 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w23',
+  v: 'w24',
   items: [
+    '🖼️ <b>Memories</b> — a new screen in the menu for the moments worth keeping. Each memory is a page: when it happened, where, who was there, tags, the story, and its photos, <b>videos</b> and voice notes. Link one page to another with <b>[[</b>its title<b>]]</b> and see what links back. Browse them year by year, search by person or place, and see what happened on this day in other years. <b>Import</b> a batch of photos and videos and they are sorted into one memory per day they were taken. Videos stay on this phone and are not in backup files.',
+    '☁️ <b>Sync that tells you the truth</b> — if your Google Sheet cannot be reached, is offline, or answers with something Daylog cannot read, Sync now says which, instead of “Synced ✅”. If your Sheet still runs an older copy of the script, Settings ▸ Backup &amp; restore now says so and shows the three steps to update it (your link stays the same). And a backup restored on a new phone no longer rolls back edits you made since on your other phone.',
+    '🔄 <b>Two phones, one set of lists</b> — notes, tasks, plans, events, articles and money now sync item by item. Something added on one phone is no longer lost when the other phone saves before it has seen it, and something deleted on one phone stays deleted on both. Update both phones to get it. <b>Using the Google Sheet?</b> Paste the script from the Sheet setup page again and redeploy it: a journal or note starting with “- ” showed as #ERROR! in the sheet, and a large sync could come back broken.',
     '🛟 <b>Nothing you type gets lost</b> — the last moment of typing could vanish if the Log redrew itself, a sync landed or the app was closed straight after; and a Log left open overnight kept saving the morning to yesterday. Both are fixed, along with voice typing that kept going after you switched day, and a mood word that could cut text out of a longer #tag.',
+    '⏱️ <b>Time tracker fixes</b> — Stop now stops a project timer (it used to start a new one), fixing a time across midnight no longer makes a 30-hour block, the day the clocks change counts every hour once, and a deleted activity keeps its name in your history.',
+    '💾 <b>Safer backups</b> — restoring a backup no longer overwrites newer data on your other synced phone, a backup can no longer leave your photos out without saying so, and a deleted reminder stops ringing.',
     '🖼️ <b>Photos in Write</b> — add photos to an article with <b>Camera</b> or <b>Photo</b> under the toolbar. Tap one to see it full-screen.',
     '📎 <b>Photos on any note</b> — tap a note\'s camera to add a photo or a voice note to a note you already have.',
     '📖 <b>Look back at a day</b> — tapping a past day (in History, the Calendar, Stats, Search or On this day) now opens a page that shows the whole day: how it felt, your journal, photos and voice notes, your checklist, where the time went, workouts, money and notes. Only the <b>Edit</b> button takes you to the Log, and Back brings you here again.',
@@ -1434,7 +1871,7 @@ function refreshTodayRing() {
    Daylio's most-shared screen, and the reason is simple: a year of your life as one
    picture. 12 columns (months) x 31 rows (days), each pixel your mood that day. */
 function yearPixelsHTML(year) {
-  const e = DB.entries();
+  const e = DB.entriesRO();
   const y = year || new Date().getFullYear();
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   let logged = 0, sum = 0, rows = '';
@@ -1830,12 +2267,12 @@ document.addEventListener('click', (ev) => {
     const cur = typeof draft.habits[k] === 'number' ? draft.habits[k] : (draft.habits[k] === true && g ? g.n : 0);
     const next = cur - 1;
     if (next <= 0 && g && g.cmp !== 'atmost') delete draft.habits[k]; else draft.habits[k] = Math.max(0, next);
-    refreshHabitChip(k); autosaveDraft(); return; }
+    habitTouch(k); refreshHabitChip(k); autosaveDraft(); return; }
   const hz = ev.target.closest('[data-habit-zero]');
   if (hz && document.getElementById('s-today').classList.contains('on')) {
     const k = hz.dataset.habitZero;
     draft.habits[k] = 0;                          // a clean zero — counts as done for "at most"
-    buzz(18); refreshHabitChip(k); autosaveDraft(); return; }
+    habitTouch(k); buzz(18); refreshHabitChip(k); autosaveDraft(); return; }
   const hb = ev.target.closest('[data-habit]');
   if (hb && document.getElementById('s-today').classList.contains('on')) {
     const k = hb.dataset.habit;
@@ -1844,6 +2281,7 @@ document.addEventListener('click', (ev) => {
       const was = hVal(draft, k);
       const cur = typeof draft.habits[k] === 'number' ? draft.habits[k] : (draft.habits[k] === true ? g.n : 0);
       draft.habits[k] = (k in draft.habits ? cur : 0) + 1;
+      habitTouch(k);
       const now = hVal(draft, k);
       if (was !== H_DONE && now === H_DONE) buzz(24);
       refreshHabitChip(k); autosaveDraft(); return;
@@ -1853,6 +2291,7 @@ document.addEventListener('click', (ev) => {
     if (was === H_DONE) { draft.habits[k] = 0; buzz(12); toast('Skipped — your streak is safe'); }
     else if (was === H_SKIP) { delete draft.habits[k]; }
     else { draft.habits[k] = true; buzz(18); }
+    habitTouch(k);
     const now = hVal(draft, k), on = now === H_DONE, sk = now === H_SKIP;
     hb.classList.toggle('on', on); hb.classList.toggle('skip', sk);
     const ckEl = hb.querySelector('.check'); if (ckEl) ckEl.textContent = sk ? '⤳' : '✓';
@@ -2100,8 +2539,8 @@ function celebSpend() {
 let _awTimer = null, _awDate = null;
 // Backgrounding or closing the app must not eat a pending scan — Android can kill the
 // WebView at any point after onPause, and a dropped timer would lose the award silently.
-document.addEventListener('visibilitychange', () => { if (document.hidden) { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} } });
-window.addEventListener('pagehide', () => { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} } });
+window.addEventListener('pagehide', () => { try { flushAutosave(); } catch (e) {} try { flushGymSave(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} });
 function checkNewAwardsSoon(savedDate) {
   _awDate = savedDate || _awDate;
   if (_awTimer) clearTimeout(_awTimer);
@@ -2497,7 +2936,7 @@ function renderNotes() {
     </div>
     ${orphanHTML}`;
   // auto-size textareas
-  document.querySelectorAll('#note-list .note-text').forEach(t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; });
+  autoSizeAll(document.querySelectorAll('#note-list .note-text'));
   enableDrag(document.getElementById('note-list'), ids => {
     const ns = DB.notes(); DB.saveNotes(ids.map(id => ns.find(n => n.id === id)).filter(Boolean)); renderNotes(); syncNotes();
   });
@@ -2704,6 +3143,7 @@ function gymStreak() {
   return n;
 }
 function openGym() {
+  flushGymSave();   // typing for the day being left, before its draft is replaced
   const d = DB.gymDay(gymDate);
   gymDraft = { done: Object.assign({}, d.done), log: Object.assign({}, d.log) };
   gymView = 'home';
@@ -2827,13 +3267,21 @@ function persistGym(silent, date, draft) {
   if (silent) { const dot = document.getElementById('autosave-dot'); if (dot) { dot.textContent = 'Saved ✓'; dot.classList.add('show'); setTimeout(() => dot.classList.remove('show'), 1400); } }
   return entry;
 }
-let _gymSaveTimer;
+let _gymSaveTimer, _gymPending = null;
 document.addEventListener('input', (ev) => {
   const lg = ev.target.closest('[data-ex-log]');
   if (lg) { gymDraft.log[dkey(gymDayId, lg.dataset.exLog)] = lg.value;
-    const capDate = gymDate, capDraft = gymDraft;   // capture NOW so a date-switch mid-debounce is safe
-    clearTimeout(_gymSaveTimer); _gymSaveTimer = setTimeout(() => persistGym(true, capDate, capDraft), 700); }
+    _gymPending = [gymDate, gymDraft];   // captured NOW so a date-switch mid-debounce is safe
+    clearTimeout(_gymSaveTimer); _gymSaveTimer = setTimeout(flushGymSave, 700); }
 });
+/* Save typing still waiting out its debounce. A sync pull calls this first: otherwise the pull
+   re-opens the day without the typing, and the late save then writes back the whole day as it
+   was before the pull — now stamped as the newest change, so it would undo the other phone's. */
+function flushGymSave() {
+  const p = _gymPending; if (!p) return;
+  clearTimeout(_gymSaveTimer); _gymPending = null;
+  persistGym(true, p[0], p[1]);
+}
 document.addEventListener('change', (ev) => { if (ev.target.id === 'gym-date') { gymDate = ev.target.value; openGym(); } });
 
 /* ============================================================
@@ -2871,6 +3319,16 @@ function allActs() { return TIME_ACTS_ALL.filter(a => !a.hidden).concat(DB.timea
    `dp.pjnames` is a tombstone written when a project is deleted: without it, that project's
    past blocks would resolve to the raw string "pj:pj1787…" forever. History stays readable. */
 const PJ_ACT = 'pj:';
+/* "Delete this? Its logged history stays." — so must its name. Blocks of a deleted custom
+   activity showed as "⏱️ ta1". Called before the list is replaced, from every path that can
+   drop an activity (Customize, a sync from another phone). */
+function rememberActNames(next) {
+  const keep = new Set((next || []).map(a => a && a.id)), gone = DB.timeacts().filter(a => a && !keep.has(a.id));
+  if (!gone.length) return;
+  const an = safeParse(localStorage.getItem('dp.actnames'), {}) || {};
+  gone.forEach(a => { an[a.id] = { name: a.name, emoji: a.emoji, color: a.color }; });
+  safeSet('dp.actnames', JSON.stringify(an));
+}
 function actById(id) {
   if (typeof id === 'string' && id.indexOf(PJ_ACT) === 0) {
     const pid = id.slice(PJ_ACT.length);
@@ -2880,7 +3338,10 @@ function actById(id) {
     if (gone) return { id, emoji: '🗂️', name: gone.name, color: gone.color || '#5f6b85', project: pid, gone: true };
     return { id, emoji: '🗂️', name: 'Former project', color: '#5f6b85', project: pid, gone: true };
   }
-  return TIME_ACTS_ALL.concat(DB.timeacts()).find(a => a.id === id) || { id, emoji: '⏱️', name: id, color: '#64748b' };
+  const live = TIME_ACTS_ALL.concat(DB.timeacts()).find(a => a.id === id);
+  if (live) return live;
+  const gone = (safeParse(localStorage.getItem('dp.actnames'), {}) || {})[id];
+  return gone ? { id, emoji: gone.emoji || '⏱️', name: gone.name || id, color: gone.color || '#64748b', gone: true } : { id, emoji: '⏱️', name: id, color: '#64748b' };
 }
 
 let ttDate = todayStr();       // day being viewed on the timeline
@@ -2900,11 +3361,42 @@ function fmtClock(ms) { const d = new Date(ms); return String(d.getHours()).padS
 /* `pid` tags the new block to a project. Passing it is what makes project hours exact: a
    block belongs to one project or none, so two projects sharing an activity never both
    claim the same time. */
-function startAct(actId, pid) {
-  const log = DB.timelog(); const now = Date.now();
+/* Stop whatever is running. startAct(act) alone is NOT a stop for a project block: without the
+   project id it does not match the running block, so it took the "switch" path and opened a new
+   untagged block — the timer never stopped. */
+function stopRunning() { const r = runningSeg(); if (r) startAct(r.act, r.pid || ''); return r; }
+/* The running block of `actId`, closed at `t` (not now) — for a phase that ended while away. */
+function stopRunningAt(actId, t) {
+  const log = DB.timelog(), run = log.find(s => s.end == null && s.act === actId);
+  if (!run) return;
+  run.end = Math.max(run.start, Math.min(t, Date.now())); run.upd = Date.now();
+  DB.saveTimelog(log); refreshTimerNotif();
+}
+/* Notification Stop / Pause / Resume (both the live listener and the drained native queue).
+   `at` is when the button was tapped, if known: a Stop tapped at 18:00 and only seen when the app
+   opened at 22:00 must end the block at 18:00. A tap older than the running block is about an
+   earlier one, so it leaves this one alone. */
+function timerAction(a, at) {
+  const r = runningSeg();
+  if ((a === 'stop' || a === 'pause') && r && at && at < r.start) return;
+  if (a === 'stop') { if (r) startAct(r.act, r.pid || '', at); localStorage.removeItem('dp.pausedAct'); localStorage.removeItem('dp.pausedPid'); }
+  else if (a === 'pause') {
+    if (r) { startAct(r.act, r.pid || '', at); safeSet('dp.pausedAct', r.act); if (r.pid) safeSet('dp.pausedPid', r.pid); else localStorage.removeItem('dp.pausedPid'); }
+  } else if (a === 'resume') {
+    const pa = localStorage.getItem('dp.pausedAct'), pp = localStorage.getItem('dp.pausedPid') || '';
+    localStorage.removeItem('dp.pausedAct'); localStorage.removeItem('dp.pausedPid');
+    if (pa && !r) startAct(pa, pp, at);
+  }
+}
+function startAct(actId, pid, at) {
+  // Any start or stop supersedes a paused timer; left behind, every later stop re-posted an
+  // ongoing "Paused <old activity>" notification. (timerAction's pause sets it again after.)
+  localStorage.removeItem('dp.pausedAct'); localStorage.removeItem('dp.pausedPid');
+  const log = DB.timelog(); const real = Date.now();
+  const now = at ? Math.min(+at, real) : real;   // `at`: a notification tap, applied at the time it happened
   const run = log.find(s => s.end == null);
   if (run) {
-    run.end = now; run.upd = now;
+    run.end = Math.max(now, run.start); run.upd = real;   // a start fixed into the future must not make a negative block
     // Same activity AND same project = stop. Same activity for a DIFFERENT project has to
     // start a fresh block, or the hours would land on whichever project started first.
     if (run.act === actId && (run.pid || '') === (pid || '')) {   // tapping the running activity = just stop it
@@ -2957,24 +3449,33 @@ function overlappingBlocks(block, log) {
   });
 }
 
+/* Deleted time blocks: id → when (see the time-log merge in applyRemoteState). Kept 90 days —
+   long enough to reach every phone that syncs at all. */
+function timelogDels() { const v = safeParse(localStorage.getItem('dp.timelogDel'), {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+function timelogForget(ids) {
+  const del = timelogDels(), now = Date.now();
+  [].concat(ids).forEach(id => { if (id) del[id] = now; });
+  Object.keys(del).forEach(id => { if (now - del[id] > 90 * 864e5) delete del[id]; });
+  safeSet('dp.timelogDel', JSON.stringify(del));
+}
 function segsForDay(dateStr) {
-  const d0 = new Date(dateStr + 'T00:00:00').getTime(), d1 = d0 + 86400000;
+  const d0 = dayStartMs(dateStr), d1 = dayEndMs(dateStr);
   const now = Date.now();
-  return DB.timelog()
+  return DB.timelogRO()
     .map(s => ({ seg: s, a: Math.max(s.start, d0), b: Math.min(s.end == null ? now : s.end, d1) }))
     .filter(x => x.b > x.a)
     .sort((x, y) => x.a - y.a);
 }
 
 function timelineHTML(dateStr) {
-  const d0 = new Date(dateStr + 'T00:00:00').getTime();
-  const px = t => ((t - d0) / 86400000 * 100).toFixed(2) + '%';
+  const d0 = dayStartMs(dateStr), dl = dayEndMs(dateStr) - d0;
+  const px = t => ((t - d0) / dl * 100).toFixed(2) + '%';
   const clips = segsForDay(dateStr);
   const blocks = clips.map(({ seg, a, b }) => {
     const act = actById(seg.act);
     const run = seg.end == null;
     return `<div class="tl-seg ${run ? 'run' : ''} ${ttSelSeg === seg.id ? 'sel' : ''}" data-seg="${seg.id}"
-      style="left:${px(a)};width:${((b - a) / 86400000 * 100).toFixed(2)}%;background:${act.color}"
+      style="left:${px(a)};width:${((b - a) / dl * 100).toFixed(2)}%;background:${act.color}"
       title="${escapeHtml(act.name)} ${fmtClock(a)}–${run ? 'now' : fmtClock(b)}"></div>`;
   }).join('');
   const isToday = dateStr === todayStr();
@@ -2994,8 +3495,8 @@ function timeTotalsHTML(dateStr) {
       <span class="bar-track"><span class="bar-fill" style="width:${Math.round(x.ms / max * 100)}%;background:${x.act.color}"></span></span>
       <span class="pct" style="width:56px">${fmtDur(x.ms, true)}</span></div>`).join('');
   // "untracked" compares against how much of the day has actually elapsed (full 24h for past days)
-  const dayStart = new Date(dateStr + 'T00:00:00').getTime();
-  const elapsed = dateStr === todayStr() ? Math.min(86400000, Date.now() - dayStart) : 86400000;
+  const dayStart = dayStartMs(dateStr), dayLen = dayEndMs(dateStr) - dayStart;
+  const elapsed = dateStr === todayStr() ? Math.min(dayLen, Date.now() - dayStart) : dayLen;
   return rows + `<div class="hint" style="margin-top:8px">Tracked <b>${fmtDur(tracked)}</b> · untracked ${fmtDur(Math.max(0, elapsed - tracked))}</div>`;
 }
 
@@ -3263,7 +3764,7 @@ function syncTimelogNow() {
     let a = s.start;
     while (a < end) {                             // split per calendar day for the sheet
       const dayStr = todayStr(new Date(a));
-      const dayEnd = new Date(dayStr + 'T00:00:00').getTime() + 86400000;
+      const dayEnd = dayEndMs(dayStr);
       const b = Math.min(end, dayEnd);
       const act = actById(s.act);
       items.push({ date: dayStr, activity: act.emoji + ' ' + act.name,
@@ -3313,24 +3814,25 @@ document.addEventListener('click', (ev) => {
   if (!document.getElementById('s-time').classList.contains('on')) return;
   const st = ev.target.closest('[data-act-start]');
   if (st) { startAct(st.dataset.actStart, st.dataset.actPid || ''); return; }
-  if (ev.target.id === 'tt-stop') { const run = runningSeg(); if (run) startAct(run.act); return; }   // startAct on the running act = stop
+  if (ev.target.id === 'tt-stop') { stopRunning(); return; }
   const sg = ev.target.closest('[data-seg]');
   if (sg) { ttSelSeg = (ttSelSeg === sg.dataset.seg) ? null : sg.dataset.seg; renderTime(); return; }
   if (ev.target.id === 'seg-close') { ttSelSeg = null; renderTime(); return; }
   if (ev.target.id === 'seg-del') {
+    timelogForget(ttSelSeg);
     DB.saveTimelog(DB.timelog().filter(s => s.id !== ttSelSeg));
-    ttSelSeg = null; renderTime(); toast('Block deleted'); return;
+    ttSelSeg = null; renderTime(); refreshTimerNotif(); toast('Block deleted'); return;   // it may have been the running one
   }
   if (ev.target.id === 'tt-manual-toggle') { ttShowManual = !ttShowManual; renderTime(); return; }
   if (ev.target.id === 'tt-m-save') {
     const act = document.getElementById('tt-m-act').value;
     const sv = document.getElementById('tt-m-start').value, ev2 = document.getElementById('tt-m-end').value;
     if (!sv || !ev2) { toast('Pick both times', true); return; }
-    const d0 = new Date(ttDate + 'T00:00:00').getTime();
-    const toMs = t => { const [h, m] = t.split(':').map(Number); return d0 + (h * 60 + m) * 60000; };
-    const a = toMs(sv); let b = toMs(ev2);
+    // wall-clock times on that date (d0 + minutes was an hour off on a daylight-saving day)
+    const toMs = (ds, t) => new Date(ds + 'T' + t.slice(0, 5) + ':00').getTime();
+    const a = toMs(ttDate, sv); let b = toMs(ttDate, ev2);
     if (sv === ev2) { toast('Start and end are the same', true); return; }
-    if (b <= a) b += 86400000;   // end earlier than start → it crosses midnight (e.g. 23:00 → 07:00 sleep)
+    if (b <= a) b = toMs(addDays(ttDate, 1), ev2);   // end earlier than start → it crosses midnight (e.g. 23:00 → 07:00 sleep)
     const log = DB.timelog(); const now = Date.now();
     let mid = 'ts' + now, mn = 0;
     while (log.some(x => x.id === mid)) mid = 'ts' + now + '-' + (++mn);
@@ -3361,13 +3863,24 @@ document.addEventListener('change', (ev) => {
   if (te && ttSelSeg) {
     const log = DB.timelog(); const seg = log.find(s => s.id === ttSelSeg); if (!seg || !ev.target.value) return;
     const [h, m] = ev.target.value.split(':').map(Number);
-    const base = new Date(te.dataset.segt === 'start' ? seg.start : seg.end);   // keep the segment's own date, change only the clock time
-    base.setHours(h, m, 0, 0);
-    const v = base.getTime();
-    if (te.dataset.segt === 'start' && seg.end != null && v >= seg.end) { toast('Start must be before end', true); renderTime(); return; }
-    if (te.dataset.segt === 'end' && v <= seg.start) { toast('End must be after start', true); renderTime(); return; }
-    seg[te.dataset.segt] = v; seg.upd = Date.now();
-    const fok = DB.saveTimelog(log); renderTime(); savedToast(fok, 'Time fixed ✅');
+    const isStart = te.dataset.segt === 'start', now = Date.now();
+    /* Keeping the time's own calendar date was wrong once a block crosses midnight: a 23:00→07:00
+       sleep with its start fixed to 00:30 became 30.5 hours, and a running sleep started at 00:10
+       fixed to 23:30 landed in the future and later saved a negative block. Take the clock time on
+       the day before, the same day or the day after — whichever keeps the block between 0 and 24
+       hours long (a running block runs to now), nearest the old date. */
+    const other = isStart ? (seg.end == null ? now : seg.end) : seg.start;
+    const base = new Date(isStart ? seg.start : seg.end); base.setHours(h, m, 0, 0);
+    const len = v => isStart ? other - v : v - other;
+    const v = [-1, 0, 1].map(k => { const x = new Date(base); x.setDate(x.getDate() + k); return x.getTime(); })
+      .filter(x => len(x) > 0 && len(x) < 864e5)
+      .sort((x, y) => Math.abs(x - base.getTime()) - Math.abs(y - base.getTime()))[0];
+    if (v == null) { toast(isStart ? 'Start must be before end' : 'End must be after start', true); renderTime(); return; }
+    seg[te.dataset.segt] = v; seg.upd = now;
+    const fok = DB.saveTimelog(log); renderTime();
+    const clash = fok === false ? [] : overlappingBlocks(seg, log.filter(s => s.id !== seg.id));
+    if (clash.length) toast(`Fixed, but it now overlaps ${actById(clash[0].act).name} ${fmtClock(clash[0].start)}–${clash[0].end == null ? 'now' : fmtClock(clash[0].end)} — those hours are counted twice.`, true);
+    else savedToast(fok, 'Time fixed ✅');
   }
 });
 
@@ -3825,8 +4338,11 @@ async function saveFile(filename, content, mime) {
         const r = await p.saveTextFile({ filename, text: content, mime: mime || 'text/plain' });
         if (r && r.saved) { toast('Saved to your Downloads folder 📁'); return 'download'; }
         if (p.shareTextFile) {
-          await p.shareTextFile({ filename, text: content, mime: mime || 'text/plain' });
-          toast('Choose where to save 📤'); return 'shared';
+          const sr = await p.shareTextFile({ filename, text: content, mime: mime || 'text/plain' });
+          // Native build 119+ waits and says whether an app was picked. Older builds resolve as the
+          // sheet opens — a dismissed sheet then still counted as a backup.
+          if (sr && sr.chosen === false) { toast('Not saved — the share sheet was closed', true); return 'cancel'; }
+          toast(sr && sr.chosen ? 'Sent ✓' : 'Choose where to save 📤'); return 'shared';
         }
       } catch (e) { /* fall through to the rungs below and say what happened */ }
     }
@@ -3899,9 +4415,11 @@ function exportCSV() {
   const e = DB.entries(); const dates = Object.keys(e).sort();
   if (!dates.length) { toast('Nothing to export yet', true); return; }
   const cols = ['date', 'mood', 'energy', 'sleepHours', 'deepWorkHours', 'tasksDone', 'tasksPlanned', 'workoutsDone', 'workoutDetail', 'timeSummary', 'wentWell', 'improve', 'journal', 'tasks'];
-  const esc = v => { v = String(v == null ? '' : v).replace(/"/g, '""'); return /[",\n]/.test(v) ? `"${v}"` : v; };
+  // A lone \r is a row break to Excel, so it is quoted too. Seeded sample days are not the
+  // person's data and stay out, as they do of a backup.
+  const esc = v => { v = String(v == null ? '' : v).replace(/"/g, '""'); return /[",\n\r]/.test(v) ? `"${v}"` : v; };
   let csv = cols.join(',') + '\n';
-  dates.forEach(d => csv += cols.map(c => esc(c === 'date' ? d : e[d][c])).join(',') + '\n');
+  dates.filter(d => !(e[d] && e[d].sample)).forEach(d => csv += cols.map(c => esc(c === 'date' ? d : e[d][c])).join(',') + '\n');
   saveFile('daily-pulse-' + todayStr() + '.csv', csv, 'text/csv');
 }
 /* ---------- Obsidian-style connections graph ----------
@@ -4017,8 +4535,8 @@ function timeStatsHTML(days) {
 
   // ---- headline stats ----
   const elapsedInRange = days.reduce((s, d) => {
-    const d0 = new Date(d + 'T00:00:00').getTime();
-    return s + Math.max(0, Math.min(86400000, Date.now() - d0));
+    const d0 = dayStartMs(d);
+    return s + Math.max(0, Math.min(dayEndMs(d) - d0, Date.now() - d0));
   }, 0);
   const coverage = elapsedInRange ? Math.round(tracked / elapsedInRange * 100) : 0;
   const top = actById(actIds[0]);
@@ -4047,10 +4565,10 @@ function timeStatsHTML(days) {
   // ---- day-by-day 24h strips (newest first, capped at 14 rows) ----
   const stripDays = dayData.filter(x => x.clips.length).slice(-14).reverse();
   const strips = stripDays.map(({ d, clips }) => {
-    const d0 = new Date(d + 'T00:00:00').getTime();
-    const px = t => ((t - d0) / 86400000 * 100).toFixed(2) + '%';
+    const d0 = dayStartMs(d), dl = dayEndMs(d) - d0;
+    const px = t => ((t - d0) / dl * 100).toFixed(2) + '%';
     const blocks = clips.map(({ seg, a, b }) => { const act = actById(seg.act);
-      return `<div class="tl-seg" style="left:${px(a)};width:${((b - a) / 86400000 * 100).toFixed(2)}%;background:${act.color}" title="${escapeHtml(act.name)}"></div>`; }).join('');
+      return `<div class="tl-seg" style="left:${px(a)};width:${((b - a) / dl * 100).toFixed(2)}%;background:${act.color}" title="${escapeHtml(act.name)}"></div>`; }).join('');
     return `<div class="tl-day-row"><span class="tl-day-lab">${prettyDate(d).replace(/,.*$/, '')} ${d.slice(8)}</span><div class="tl-wrap tl-mini">${blocks}</div></div>`;
   }).join('');
   const stripLegend = actIds.map(id => { const a = actById(id);
@@ -4095,7 +4613,7 @@ function longestLoggedStreak() {
   return best;
 }
 function bestHabitStreak(key) {
-  const e = DB.entries();
+  const e = DB.entriesRO();
   const ds = Object.keys(e).filter(d => e[d].habits && e[d].habits[key]).sort();
   let best = 0, cur = 0, prev = null;
   ds.forEach(d => { cur = (prev && addDays(prev, 1) === d) ? cur + 1 : 1; best = Math.max(best, cur); prev = d; });
@@ -4594,7 +5112,7 @@ document.addEventListener('click', (ev) => {
   else if (kind === 'task') show('tasks');
   else if (kind === 'note') show('notes');
   else if (kind === 'plan') { curPlan = row.dataset.id; show('plans'); }
-  else if (kind === 'doc') { curDoc = row.dataset.id; show('write'); }
+  else if (kind === 'doc') { const dc = DB.docs().find(x => x.id === row.dataset.id); if (dc && dc.kind === 'memory') { curMem = dc.id; memEdit = false; show('memories'); } else { curDoc = row.dataset.id; show('write'); } }
   else if (kind === 'event') { calSel = row.dataset.d; calMonth = calSel.slice(0, 7); show('cal'); }
 });
 
@@ -4611,14 +5129,14 @@ function monthLong(ym, withYear) {
 function historyPhotosHTML() {
   if (!_mediaReady) return '<div class="empty">Loading…</div>';
   const ph = [];
-  _media.forEach(r => { if (r.kind === 'photo' && r.ctx === 'log') ph.push(r); });
+  _media.forEach(r => { if (mediaVisual(r) && r.ctx === 'log') ph.push(r); });
   if (!ph.length) return `<div class="empty">No photos yet. Add one from the <b>Photos &amp; voice</b> card on the Log — a year from now, “On this day” will show it back to you.</div>`;
   ph.sort((a, b) => b.day.localeCompare(a.day) || b.ts - a.ts);
   const byMonth = {};
   ph.forEach(r => (byMonth[r.day.slice(0, 7)] = byMonth[r.day.slice(0, 7)] || []).push(r));
   return `<div data-mset="gallery">${Object.keys(byMonth).map(ym => `<div class="card hist-photos">
     <h2>${escapeHtml(monthLong(ym, true))} <span class="hint">${byMonth[ym].length} photo${byMonth[ym].length === 1 ? '' : 's'}</span></h2>
-    <div class="mgrid">${byMonth[ym].map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(prettyDate(r.day))}"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>
+    <div class="mgrid">${byMonth[ym].map(r => mediaTileHTML(r, 't', (r.kind === 'video' ? 'Video' : 'Photo') + ' from ' + prettyDate(r.day))).join('')}</div>
   </div>`).join('')}</div>
   <div class="ss-acts"><button class="btn btn-ghost" data-share-card="photos">${icon('share', 18)} Share a month as a card</button></div>`;
 }
@@ -4631,7 +5149,7 @@ function renderHistory() {
     <button class="seg-btn ${histTab === 'days' ? 'on' : ''}" data-hist-tab="days">Days</button>
     <button class="seg-btn ${histTab === 'photos' ? 'on' : ''}" data-hist-tab="photos">Photos</button></div>` : '';
   if (histTab === 'photos' && mediaSupported()) {
-    let n = 0; _media.forEach(r => { if (r.kind === 'photo' && r.ctx === 'log') n++; });   // what the grid shows
+    let n = 0; _media.forEach(r => { if (mediaVisual(r) && r.ctx === 'log') n++; });   // what the grid shows
     document.getElementById('screen-sub').textContent = _mediaReady ? `${n} photo${n === 1 ? '' : 's'}` : '';
     document.getElementById('s-history').innerHTML = tabs + historyPhotosHTML();
     return;
@@ -4749,8 +5267,8 @@ function historyDayHTML(d) {
 
   // ---- photos & voice ----
   const items = mediaList('log', d);
-  const photos = items.filter(r => r.kind === 'photo'), voices = items.filter(r => r.kind === 'voice');
-  const pics = photos.length ? `<div class="hd-photos" data-mset="day">${photos.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo${r.caption ? ': ' + escapeHtml(r.caption) : ''}">
+  const photos = items.filter(mediaVisual), voices = items.filter(r => r.kind === 'voice');
+  const pics = photos.length ? `<div class="hd-photos" data-mset="day">${photos.map(r => r.kind === 'video' ? mediaTileHTML(r) : `<button class="mthumb" data-mview="${r.id}" aria-label="Photo${r.caption ? ': ' + escapeHtml(r.caption) : ''}">
       <img src="${mediaUrl(r, 'f')}" alt="" loading="lazy" decoding="async">${r.caption ? `<span class="hd-cap">${escapeHtml(r.caption)}</span>` : ''}</button>`).join('')}</div>` : '';
   const vl = voices.length ? `<div class="vlist">${voices.map(r => voiceRowHTML(r, false)).join('')}</div>` : '';
 
@@ -4766,12 +5284,12 @@ function historyDayHTML(d) {
   const clips = segsForDay(d);
   let timeHTML = '';
   if (clips.length) {
-    const d0 = new Date(d + 'T00:00:00').getTime();
+    const d0 = dayStartMs(d), dl = dayEndMs(d) - d0;
     const by = {};
     clips.forEach(({ seg, a, b }) => { by[seg.act] = (by[seg.act] || 0) + (b - a); });
     const acts = Object.keys(by).map(k => ({ act: actById(k), ms: by[k] })).sort((x, y) => y.ms - x.ms);
     const tot = acts.reduce((s, x) => s + x.ms, 0);
-    timeHTML = `<div class="hd-tlbar">${clips.map(({ seg, a, b }) => `<i style="left:${((a - d0) / 864e5 * 100).toFixed(2)}%;width:${Math.max(0.4, (b - a) / 864e5 * 100).toFixed(2)}%;background:${actById(seg.act).color}"></i>`).join('')}</div>
+    timeHTML = `<div class="hd-tlbar">${clips.map(({ seg, a, b }) => `<i style="left:${((a - d0) / dl * 100).toFixed(2)}%;width:${Math.max(0.4, (b - a) / dl * 100).toFixed(2)}%;background:${actById(seg.act).color}"></i>`).join('')}</div>
       <div class="hd-tlax"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
       ${acts.slice(0, 6).map(x => `<div class="hd-act"><span class="hd-adot" style="background:${x.act.color}"></span><span class="hd-an">${escapeHtml(x.act.emoji || '')} ${escapeHtml(x.act.name)}</span><span class="hd-ab"><i style="width:${(x.ms / acts[0].ms * 100).toFixed(1)}%;background:${x.act.color}"></i></span><b>${fmtDur(x.ms, true)}</b></div>`).join('')}
       ${acts.length > 6 ? `<div class="hint">and ${acts.length - 6} more · ${fmtDur(tot, true)} tracked in all</div>` : ''}`;
@@ -4898,13 +5416,17 @@ document.addEventListener('click', (ev) => {
 let curDoc = null;            // open doc id (null = list of articles)
 let lastBlk = null;           // id of the block that had focus last (mic target)
 
-function docText(d) { return (d.blocks || []).map(b => b.text).join(' '); }
+function docText(d) { return (d.blocks || []).filter(b => !isMediaBlk(b)).map(b => b.text).join(' '); }
+/* A page's media blocks hold a media id, never the file: i = photo, v = video, a = voice note. */
+function isMediaBlk(b) { return !!b && (b.t === 'i' || b.t === 'v' || b.t === 'a'); }
+function mediaBlockType(kind) { return kind === 'video' ? 'v' : kind === 'voice' ? 'a' : 'i'; }
 let docsSyncTimer;
 function syncDocs() { clearTimeout(docsSyncTimer); docsSyncTimer = setTimeout(() => {
   const url = DB.settings().syncUrl; if (!url) return;
   const items = DB.docs().map(d => ({ title: d.title || 'Untitled', updated: (d.updated || '').slice(0, 10),
-    text: (d.blocks || []).map(b => b.t === 'i' ? '[photo' + (_media.get(b.mid) && _media.get(b.mid).caption ? ': ' + _media.get(b.mid).caption : '') + ']'
-      : (b.t === 'h' ? '## ' : b.t === 'c' ? (b.done ? '[x] ' : '[ ] ') : b.t === 'b' ? '• ' : '') + (b.text || '')).join('\n') }));
+    text: (d.kind === 'memory' ? [memPropsLine(d)] : []).concat((d.blocks || []).map(b => b.t === 'i' ? '[photo' + (_media.get(b.mid) && _media.get(b.mid).caption ? ': ' + _media.get(b.mid).caption : '') + ']'
+      : b.t === 'v' ? '[video]' : b.t === 'a' ? '[voice note]'
+      : (b.t === 'h' ? '## ' : b.t === 'c' ? (b.done ? '[x] ' : '[ ] ') : b.t === 'b' ? '• ' : '') + (b.text || ''))).join('\n') }));
   fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ type: 'docs', items }) }).catch(() => {});
 }, 2000); }
@@ -4922,8 +5444,39 @@ function photoBlockRow(b) {
     <button class="del" data-blkdel="${b.id}" aria-label="Remove photo">×</button>
   </div>`;
 }
-function blockRow(b) {
+function mediaBlockRow(b) {
   if (b.t === 'i') return photoBlockRow(b);
+  const r = _media.get(b.mid), what = b.t === 'v' ? 'video' : 'voice note';
+  const body = !r ? `<div class="blk-nopic">${!_mediaReady ? 'Loading…' : b.t === 'v' ? 'This video stays on the phone it was added on — backups do not carry videos' : 'This voice note is not on this phone'}</div>`
+    : b.t === 'v' ? `<div class="blk-vid">${mediaTileHTML(r, 't', 'Video')}</div>` : `<div class="blk-voice">${voiceRowHTML(r, false)}</div>`;
+  return `<div class="blk-row blk-photo" data-id="${b.id}">
+    <span class="drag-handle" data-drag>⠿</span>
+    <div class="blk-pic-wrap">${body}</div>
+    <button class="del" data-blkdel="${b.id}" aria-label="Remove ${what}">×</button>
+  </div>`;
+}
+/* The add-media row under a page: a photo or a video from the camera, any number from the
+   gallery, or a voice note. The rec-only slot shows a recording in progress in place. */
+function docMediaActsHTML(d, day) {
+  if (!mediaSupported()) return '';
+  const c = 'doc:' + escapeHtml(d.id), dy = escapeHtml(day || todayStr());
+  return `<div class="media-acts blk-photo-acts">
+      <button class="m-act" data-madd="camera" data-mctx="${c}" data-mday="${dy}">${icon('camera', 20)}<span>Photo</span></button>
+      <button class="m-act" data-madd="video" data-mctx="${c}" data-mday="${dy}">${icon('video', 20)}<span>Video</span></button>
+      <button class="m-act" data-madd="gallery" data-mctx="${c}" data-mday="${dy}">${icon('image', 20)}<span>Gallery</span></button>
+      <button class="m-act" data-mrec data-mctx="${c}" data-mday="${dy}"${_rec ? ' disabled' : ''}>${icon('mic', 20)}<span>Voice</span></button>
+    </div>${mediaSlot('doc:' + d.id, day || todayStr(), { recOnly: true })}`;
+}
+/* The block editor serves two screens: Write (articles) and Memories. Which page is being
+   edited, and how to redraw it, depends on which of the two is showing. */
+function docHost() {
+  for (const k of ['write', 'memories']) { const el = document.getElementById('s-' + k); if (el && el.classList.contains('on')) return k; }
+  return null;
+}
+function docCurId() { const h = docHost(); return h === 'memories' ? (memEdit ? curMem : null) : h === 'write' ? curDoc : null; }
+function docRerender() { if (docHost() === 'memories') renderMemories(); else renderWrite(); }
+function blockRow(b) {
+  if (isMediaBlk(b)) return mediaBlockRow(b);
   const ta = `<textarea class="blk blk-${b.t}" data-blk="${b.id}" rows="1"
     placeholder="${b.t === 'h' ? 'Heading…' : b.t === 'c' ? 'To-do…' : b.t === 'b' ? 'Point…' : 'Write… (or tap 🎤 and speak)'}">${escapeHtml(b.text || '')}</textarea>`;
   return `<div class="blk-row ${b.t === 'c' && b.done ? 'done' : ''}" data-id="${b.id}">
@@ -4934,11 +5487,11 @@ function blockRow(b) {
   </div>`;
 }
 function autoSizeBlocks() {
-  document.querySelectorAll('#blk-list .blk').forEach(t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; });
+  autoSizeAll(document.querySelectorAll('#blk-list .blk'));
 }
 function renderWrite() {
   document.getElementById('screen-title').textContent = 'Write';
-  const docs = DB.docs();
+  const all = DB.docs(), docs = all.filter(d => d.kind !== 'memory');   // memories have their own screen
 
   // ---- LIST: all articles ----
   if (!curDoc) {
@@ -4960,7 +5513,7 @@ function renderWrite() {
   }
 
   // ---- EDITOR: one article ----
-  const d = docs.find(x => x.id === curDoc);
+  const d = all.find(x => x.id === curDoc);
   if (!d) { curDoc = null; return renderWrite(); }
   document.getElementById('screen-sub').textContent = 'Editing · saves as you type';
   document.getElementById('s-write').innerHTML = `
@@ -4975,10 +5528,7 @@ function renderWrite() {
         <button data-addblk="b">• Bullet</button>
         <button data-mic="#blk-focus-target" id="doc-mic">🎤</button>
       </div>
-      ${mediaSupported() ? `<div class="media-acts blk-photo-acts">
-        <button class="m-act" data-madd="camera" data-mctx="doc:${escapeHtml(d.id)}" data-mday="${todayStr()}">${icon('camera', 20)}<span>Camera</span></button>
-        <button class="m-act" data-madd="gallery" data-mctx="doc:${escapeHtml(d.id)}" data-mday="${todayStr()}">${icon('image', 20)}<span>Photo</span></button>
-      </div>` : ''}
+      ${docMediaActsHTML(d, todayStr())}
       <div class="btn-row" style="margin-top:12px">
         <button class="btn btn-ghost btn-sm" id="doc-del" style="color:var(--bad)">🗑 Delete article</button>
       </div>
@@ -4990,16 +5540,18 @@ function renderWrite() {
     doc.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite();
   });
 }
-/* A photo picked in the editor becomes a block at the end of its article. If the article
-   cannot be saved (storage full) the photo stays, and Notes ▸ Unattached lists it. */
-function docPhotoBlock(docId, mid) {
+/* A photo, video or voice note added in the editor becomes a block at the end of its page. If
+   the page cannot be saved (storage full) the media stays, and Notes ▸ Unattached lists it. */
+function docMediaBlock(docId, rec) {
   const ds = DB.docs(); const d = ds.find(x => x.id === docId); if (!d) return false;
   d.blocks = d.blocks || [];
-  d.blocks.push({ id: 'bk' + Date.now() + Math.floor(Math.random() * 99), t: 'i', mid, text: '' });
+  if (d.blocks.some(b => b.mid === rec.id)) return true;
+  d.blocks.push({ id: 'bk' + Date.now() + Math.floor(Math.random() * 999), t: mediaBlockType(rec.kind), mid: rec.id, text: '' });
   d.updated = new Date().toISOString();
-  if (DB.saveDocs(ds) === false) { toast('The photo is saved, but the article could not be — phone storage is full', true); return false; }
+  if (DB.saveDocs(ds) === false) { toast('It is saved, but the page could not be — phone storage is full', true); return false; }
   return true;
 }
+function docPhotoBlock(docId, mid) { return docMediaBlock(docId, { id: mid, kind: 'photo' }); }
 function docDropBlocks(docId, pred) {
   const ds = DB.docs(); const d = ds.find(x => x.id === docId); if (!d) return;
   d.blocks = (d.blocks || []).filter(b => !pred(b)); d.updated = new Date().toISOString(); DB.saveDocs(ds);
@@ -5008,38 +5560,38 @@ function docDropBlocks(docId, pred) {
 /* The editor shows photos, so a photo added, deleted or captioned elsewhere (the viewer)
    redraws it — only when it has a photo block, so typing elsewhere is never interrupted. */
 function writeRefresh() {
+  memRefresh();
   const sc = document.getElementById('s-write');
   if (!sc || !sc.classList.contains('on')) return;
   const d = curDoc && DB.docs().find(x => x.id === curDoc);
-  if (curDoc && !(d && (d.blocks || []).some(b => b.t === 'i'))) return;
+  if (curDoc && !(d && (d.blocks || []).some(isMediaBlk))) return;
   const y = window.scrollY; renderWrite(); window.scrollTo({ top: y, behavior: 'instant' });
 }
 function addBlock(type, afterId) {
-  const ds = DB.docs(); const d = ds.find(x => x.id === curDoc); if (!d) return null;
+  const ds = DB.docs(); const d = ds.find(x => x.id === docCurId()); if (!d) return null;
   d.blocks = d.blocks || [];
   const blk = { id: 'bk' + Date.now() + Math.floor(Math.random() * 99), t: type, text: '' };
   if (type === 'c') blk.done = false;
   const at = afterId ? d.blocks.findIndex(b => b.id === afterId) + 1 : d.blocks.length;
   d.blocks.splice(at, 0, blk);
   d.updated = new Date().toISOString();
-  DB.saveDocs(ds); renderWrite();
+  DB.saveDocs(ds); docRerender();
   const el = document.querySelector(`[data-blk="${blk.id}"]`); if (el) el.focus();
   return blk.id;
 }
 document.addEventListener('click', (ev) => {
-  const sw = document.getElementById('s-write');
-  if (!sw || !sw.classList.contains('on')) return;
-  if (ev.target.id === 'doc-new') {
+  const host = docHost(); if (!host) return;
+  if (host === 'write' && ev.target.id === 'doc-new') {
     const ds = DB.docs();
     const d = { id: 'doc' + Date.now(), title: '', blocks: [{ id: 'bk' + Date.now(), t: 'h', text: '' }], created: todayStr(), updated: new Date().toISOString() };
     ds.unshift(d); DB.saveDocs(ds); curDoc = d.id; renderWrite();
     const t = document.querySelector('.doc-title-input'); if (t) t.focus();
     return;
   }
-  const od = ev.target.closest('[data-opendoc]');
+  const od = host === 'write' && ev.target.closest('[data-opendoc]');
   if (od) { curDoc = od.dataset.opendoc; renderWrite(); window.scrollTo(0, 0); return; }
-  if (ev.target.id === 'doc-back') { curDoc = null; renderWrite(); return; }
-  if (ev.target.id === 'doc-del') {
+  if (host === 'write' && ev.target.id === 'doc-back') { curDoc = null; renderWrite(); return; }
+  if (host === 'write' && ev.target.id === 'doc-del') {
     const did = curDoc, att = mediaList('doc:' + did, null).map(r => r.id);
     if (!confirm(att.length ? `Delete this whole article and its ${att.length} photo${att.length === 1 ? '' : 's'}? This cannot be undone.` : 'Delete this whole article?')) return;
     const drop = () => { const wrote1 = DB.saveDocs(DB.docs().filter(x => x.id !== did)); if (curDoc === did) curDoc = null; renderWrite(); savedToast(wrote1, 'Article deleted'); };
@@ -5047,32 +5599,34 @@ document.addEventListener('click', (ev) => {
     mediaDelete(att).then(ok => { if (ok) drop(); });
     return;
   }
+  const cur = docCurId(); if (!cur) return;
   const ab = ev.target.closest('[data-addblk]');
   if (ab) { addBlock(ab.dataset.addblk); return; }
   const bc = ev.target.closest('[data-blkcheck]');
-  if (bc) { const ds = DB.docs(); const d = ds.find(x => x.id === curDoc);
+  if (bc) { const ds = DB.docs(); const d = ds.find(x => x.id === cur);
     const b = d && (d.blocks || []).find(z => z.id === bc.dataset.blkcheck);
-    if (b) { b.done = !b.done; d.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite(); } return; }
+    if (b) { b.done = !b.done; d.updated = new Date().toISOString(); DB.saveDocs(ds); docRerender(); } return; }
   const bd = ev.target.closest('[data-blkdel]');
-  if (bd) { const ds = DB.docs(); const d = ds.find(x => x.id === curDoc);
+  if (bd) { const ds = DB.docs(); const d = ds.find(x => x.id === cur);
     const blk = d && (d.blocks || []).find(z => z.id === bd.dataset.blkdel);
-    if (blk && blk.t === 'i' && _media.has(blk.mid)) {
-      if (!confirm('Remove this photo from the article and delete it? This cannot be undone.')) return;
+    if (blk && isMediaBlk(blk) && _media.has(blk.mid)) {
+      const what = blk.t === 'v' ? 'video' : blk.t === 'a' ? 'voice note' : 'photo';
+      if (!confirm(`Remove this ${what} from the page and delete it? This cannot be undone.`)) return;
       // media first, as for a note: if that fails the block is still there to try again from
-      mediaDelete(blk.mid).then(ok => { if (ok) docDropBlocks(curDoc, z => z.id === blk.id); });
+      mediaDelete(blk.mid).then(ok => { if (ok) docDropBlocks(cur, z => z.id === blk.id); });
       return;
     }
-    if (d) { d.blocks = (d.blocks || []).filter(z => z.id !== bd.dataset.blkdel); d.updated = new Date().toISOString(); DB.saveDocs(ds); renderWrite(); } return; }
+    if (d) { d.blocks = (d.blocks || []).filter(z => z.id !== bd.dataset.blkdel); d.updated = new Date().toISOString(); DB.saveDocs(ds); docRerender(); } return; }
 });
 /* typing saves live; the mic button always targets the block you touched last */
 document.addEventListener('focusin', (ev) => {
   const b = ev.target.closest('[data-blk]');
   if (b) { lastBlk = b.dataset.blk;
-    const mic = document.getElementById('doc-mic'); if (mic) mic.dataset.mic = `[data-blk="${lastBlk}"]`; }
+    ['doc-mic', 'mem-mic'].forEach(id => { const mic = document.getElementById(id); if (mic) mic.dataset.mic = `[data-blk="${lastBlk}"]`; }); }
 });
 document.addEventListener('input', (ev) => {
   const t = ev.target.closest('[data-blk]');
-  if (t) { const ds = DB.docs(); const d = ds.find(x => x.id === curDoc);
+  if (t) { const ds = DB.docs(); const d = ds.find(x => x.id === docCurId());
     const b = d && (d.blocks || []).find(z => z.id === t.dataset.blk);
     if (b) { b.text = t.value; d.updated = new Date().toISOString(); DB.saveDocs(ds); }
     t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; return; }
@@ -5083,9 +5637,525 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('keydown', (ev) => {
   const t = ev.target.closest('[data-blk]');
   if (!t || ev.key !== 'Enter') return;
-  const ds = DB.docs(); const d = ds.find(x => x.id === curDoc);
+  const ds = DB.docs(); const d = ds.find(x => x.id === docCurId());
   const b = d && (d.blocks || []).find(z => z.id === t.dataset.blk);
   if (b && (b.t === 'c' || b.t === 'b')) { ev.preventDefault(); addBlock(b.t, b.id); }   // Enter = next item
+});
+
+/* ============================================================
+   SCREEN: MEMORIES  (v254)
+   A memory is a Write page with kind:'memory' and properties: the day it happened, a place,
+   the people in it and tags. It reads like a Notion or Obsidian page — a cover, a row of
+   properties, then its blocks — and pages link to each other with [[Title]], with backlinks
+   underneath. Its text syncs through the Sheet like any page. Its photos, videos and voice
+   notes stay on this phone (IndexedDB, ctx 'doc:<id>'), and videos are in no backup file.
+   ============================================================ */
+let curMem = null, memEdit = false, memQ = '', memFilter = null, memLinkOpen = false, memLinkQ = '', _memImport = null;
+function memList() { return DB.docs().filter(d => d && d.kind === 'memory'); }
+function memDate(m) { return /^\d{4}-\d{2}-\d{2}$/.test(m.date || '') ? m.date : (String(m.created || '').slice(0, 10) || todayStr()); }
+function memDateLong(day) {
+  try { return new Date(day + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
+  catch (e) { return day; }
+}
+function memTitle(m) { return String(m.title || '').trim() || memDateLong(memDate(m)); }
+// people and tags arrive from other phones too, so they are read defensively
+function memArr(v) { return Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()) : []; }
+function memWords(str) {
+  const out = [];
+  String(str || '').split(',').forEach(x => { x = x.trim().slice(0, 60); if (x && !out.some(y => y.toLowerCase() === x.toLowerCase())) out.push(x); });
+  return out.slice(0, 30);
+}
+function memPropsLine(m) {
+  return ['📅 ' + memDate(m), m.place ? '📍 ' + m.place : '', memArr(m.people).length ? '👥 ' + memArr(m.people).join(', ') : '',
+    memArr(m.tags).length ? '🏷 ' + memArr(m.tags).join(', ') : ''].filter(Boolean).join(' · ');
+}
+function memMedia(m) { return (m.blocks || []).filter(isMediaBlk).map(b => _media.get(b.mid)).filter(Boolean); }
+function memCover(m) {
+  const c = m.cover && _media.get(m.cover);
+  if (c && (c.kind === 'photo' || c.thumb)) return c;
+  return memMedia(m).find(r => r.kind === 'photo' || (r.kind === 'video' && r.thumb)) || null;
+}
+function memYearsAgo(day) {
+  const n = new Date().getFullYear() - +day.slice(0, 4) - (day.slice(5) > todayStr().slice(5) ? 1 : 0);
+  return n >= 1 ? (n === 1 ? 'a year ago' : n + ' years ago') : '';
+}
+
+/* ---------- links between pages: [[Title]] ----------
+   A link names a page by its title (a memory without one goes by its date), matched without
+   regard to case. Backlinks are worked out on the spot from every page's text. */
+const MEM_LINK = /\[\[([^\[\]\n]{1,120})\]\]/g;
+function docPageTitle(d) { return d.kind === 'memory' ? memTitle(d) : String(d.title || '').trim(); }
+function docByTitle(t) {
+  t = String(t || '').trim().toLowerCase(); if (!t) return null;
+  return DB.docs().find(d => docPageTitle(d).toLowerCase() === t) || null;
+}
+function docLinks(d) {
+  const out = new Set();
+  (d.blocks || []).forEach(b => { if (!isMediaBlk(b) && b.text) for (const m of String(b.text).matchAll(MEM_LINK)) out.add(m[1].trim().toLowerCase()); });
+  return out;
+}
+function docBacklinks(d) {
+  const t = docPageTitle(d).toLowerCase(); if (!t) return [];
+  return DB.docs().filter(x => x.id !== d.id && docLinks(x).has(t));
+}
+/* Text for the read view: escaped, with [[links]] as buttons and line breaks kept. */
+function memInline(text) {
+  const str = String(text || ''); let out = '', last = 0;
+  for (const m of str.matchAll(MEM_LINK)) {
+    out += escapeHtml(str.slice(last, m.index));
+    const t = m[1].trim(), d = docByTitle(t);
+    out += d ? `<button class="mem-link" data-memlink="${escapeHtml(d.id)}">${escapeHtml(t)}</button>`
+      : `<span class="mem-link missing" title="No page with this title yet">${escapeHtml(t)}</span>`;
+    last = m.index + m[0].length;
+  }
+  return (out + escapeHtml(str.slice(last))).replace(/\n/g, '<br>');
+}
+function memRelated(m) {
+  const ppl = new Set(memArr(m.people).map(x => x.toLowerCase())), pl = String(m.place || '').trim().toLowerCase();
+  return memList().filter(x => x.id !== m.id && ((pl && String(x.place || '').trim().toLowerCase() === pl) || memArr(x.people).some(q => ppl.has(q.toLowerCase()))))
+    .sort((a, b) => memDate(b).localeCompare(memDate(a))).slice(0, 6);
+}
+/* People, places and tags across memories, most used first: the filter chips and suggestions. */
+function memFacets(list) {
+  const f = { person: new Map(), place: new Map(), tag: new Map() };
+  const bump = (map, v) => { const k = v.toLowerCase(); const e = map.get(k); if (e) e.n++; else map.set(k, { v, n: 1 }); };
+  list.forEach(m => { memArr(m.people).forEach(v => bump(f.person, v)); if (String(m.place || '').trim()) bump(f.place, String(m.place).trim()); memArr(m.tags).forEach(v => bump(f.tag, v)); });
+  const top = map => [...map.values()].sort((a, b) => b.n - a.n || a.v.localeCompare(b.v));
+  return { person: top(f.person), place: top(f.place), tag: top(f.tag) };
+}
+function memMatches(m, q, f) {
+  if (f) {
+    const v = String(f.v || '').toLowerCase();
+    if (f.k === 'person' && !memArr(m.people).some(x => x.toLowerCase() === v)) return false;
+    if (f.k === 'place' && String(m.place || '').trim().toLowerCase() !== v) return false;
+    if (f.k === 'tag' && !memArr(m.tags).some(x => x.toLowerCase() === v)) return false;
+  }
+  const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [memTitle(m), m.place, memArr(m.people).join(' '), memArr(m.tags).join(' '), docText(m), memMedia(m).map(r => r.caption || '').join(' ')].join(' ').toLowerCase();
+  return words.every(w => hay.includes(w));
+}
+
+/* ---------- the timeline ---------- */
+function memCardHTML(m) {
+  const cov = memCover(m), md = memMedia(m);
+  const np = md.filter(r => r.kind === 'photo').length, nv = md.filter(r => r.kind === 'video').length, na = md.filter(r => r.kind === 'voice').length;
+  const txt = docText(m).replace(MEM_LINK, '$1').trim();
+  return `<button class="mem-card" data-memopen="${escapeHtml(m.id)}">
+    <span class="mem-cover">${cov ? `<img src="${mediaUrl(cov, 't')}" alt="" loading="lazy" decoding="async">` : `<span class="mem-cover-blank" aria-hidden="true">${icon('image', 26)}</span>`}${nv ? `<span class="mvid-badge" aria-hidden="true">${icon('playFill', 12)}${nv}</span>` : ''}</span>
+    <span class="mem-card-body">
+      <span class="mem-card-t">${escapeHtml(memTitle(m))}</span>
+      ${String(m.title || '').trim() || m.place ? `<span class="mem-card-d">${[String(m.title || '').trim() ? memDateLong(memDate(m)) : '', m.place || ''].filter(Boolean).map(escapeHtml).join(' · ')}</span>` : ''}
+      ${memArr(m.people).length ? `<span class="mem-card-p">${escapeHtml(memArr(m.people).join(', '))}</span>` : ''}
+      ${txt ? `<span class="mem-card-s">${escapeHtml(txt.slice(0, 80))}${txt.length > 80 ? '…' : ''}</span>` : ''}
+      ${np + nv + na ? `<span class="mem-card-n">${[np && np + ' photo' + (np === 1 ? '' : 's'), nv && nv + ' video' + (nv === 1 ? '' : 's'), na && na + ' voice'].filter(Boolean).join(' · ')}</span>` : ''}
+    </span></button>`;
+}
+function memSorted(list) { return list.slice().sort((a, b) => memDate(b).localeCompare(memDate(a)) || String(b.updated || '').localeCompare(String(a.updated || ''))); }
+function memResultsHTML() {
+  const all = memList();
+  if (!all.length) return `<div class="empty">No memories yet. Start one with <b>New memory</b>, or <b>Import</b> a batch of photos and videos — they are grouped into one memory per day they were taken.</div>`;
+  const list = memSorted(all.filter(m => memMatches(m, memQ, memFilter)));
+  let otd = '';
+  if (!memQ && !memFilter) {
+    const md = todayStr().slice(5), yr = todayStr().slice(0, 4);
+    const back = memSorted(all.filter(m => memDate(m).slice(5) === md && memDate(m).slice(0, 4) < yr));
+    if (back.length) otd = `<div class="card mem-otd"><h2>On this day</h2><div class="mem-grid">${back.map(memCardHTML).join('')}</div></div>`;
+  }
+  if (!list.length) return otd + `<div class="empty">Nothing matches${memQ ? ' “' + escapeHtml(memQ) + '”' : ''}${memFilter ? ' with ' + escapeHtml(memFilter.v) : ''}.</div>`;
+  const years = new Map();
+  list.forEach(m => { const y = memDate(m).slice(0, 4), ym = memDate(m).slice(0, 7); if (!years.has(y)) years.set(y, new Map()); const mo = years.get(y); if (!mo.has(ym)) mo.set(ym, []); mo.get(ym).push(m); });
+  return otd + [...years].map(([y, mo]) => `<section class="mem-year"><h2 class="mem-year-h">${escapeHtml(y)}</h2>${[...mo].map(([ym, ms]) =>
+    `<h3 class="mem-month-h">${escapeHtml(monthLong(ym))}</h3><div class="mem-grid">${ms.map(memCardHTML).join('')}</div>`).join('')}</section>`).join('');
+}
+function memListHTML() {
+  const fc = memFacets(memList());
+  const chips = (k, arr, ico) => arr.slice(0, 10).map(x => `<button class="mem-chip${memFilter && memFilter.k === k && memFilter.v.toLowerCase() === x.v.toLowerCase() ? ' on' : ''}" data-memf="${k}" data-memv="${escapeHtml(x.v)}">${icon(ico, 14)}${escapeHtml(x.v)}</button>`).join('');
+  const facets = chips('person', fc.person, 'users') + chips('place', fc.place, 'pin') + chips('tag', fc.tag, 'tag');
+  return `<div class="card mem-top">
+      <div class="btn-row">
+        <button class="btn btn-primary" data-mem-new>＋ New memory</button>
+        ${mediaSupported() ? `<button class="btn btn-ghost" data-mem-import>${icon('image', 18)} Import</button>` : ''}
+      </div>
+      <div class="hint" style="margin-top:8px">A page for each moment worth keeping: the story, who was there and where, with its photos, videos and voice notes. Link pages with <b>[[</b>title<b>]]</b>.</div>
+    </div>
+    ${memList().length ? `<div class="mem-search"><input type="text" inputmode="search" enterkeyhint="search" autocomplete="off" id="mem-q" placeholder="Search memories, people, places…" value="${escapeHtml(memQ)}" aria-label="Search memories"></div>
+    ${facets ? `<div class="mem-chips">${memFilter ? `<button class="mem-chip clear" data-memf-clear aria-label="Clear the filter">${icon('x', 14)}${escapeHtml(memFilter.v)}</button>` : ''}${facets}</div>` : ''}` : ''}
+    <div id="mem-results">${memResultsHTML()}</div>`;
+}
+
+/* ---------- one memory: read ---------- */
+function memBlocksHTML(m) {
+  let out = '', gal = [], list = null;
+  const flushG = () => {
+    if (!gal.length) return;
+    const one = gal.length === 1;
+    out += `<div class="mem-gallery${one ? ' one' : ''}">${gal.map(r => r.kind === 'video' ? mediaTileHTML(r, 't', 'Video')
+      : `<button class="mthumb" data-mview="${escapeHtml(r.id)}" aria-label="Photo${r.caption ? ': ' + escapeHtml(r.caption) : ''}"><img src="${mediaUrl(r, one ? 'f' : 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>`;
+    gal.filter(r => r.caption).forEach(r => { if (one) out += `<div class="blk-cap">${escapeHtml(r.caption)}</div>`; });
+    gal = [];
+  };
+  const flushL = () => { if (list) { out += `<ul class="mem-ul">${list.join('')}</ul>`; list = null; } };
+  (m.blocks || []).forEach(b => {
+    if (b.t === 'i' || b.t === 'v') {
+      flushL(); const r = _media.get(b.mid);
+      if (r) gal.push(r);
+      else { flushG(); out += `<div class="blk-nopic">${!_mediaReady ? 'Loading…' : b.t === 'v' ? 'A video that stays on the phone it was added on — backups do not carry videos' : 'A photo that is not on this phone'}</div>`; }
+      return;
+    }
+    flushG();
+    if (b.t === 'a') { flushL(); const r = _media.get(b.mid); out += r ? `<div class="vlist">${voiceRowHTML(r, false)}</div>` : '<div class="blk-nopic">A voice note that is not on this phone</div>'; return; }
+    const txt = String(b.text || ''); if (!txt.trim()) return;   // an empty block says nothing in the read view
+    if (b.t === 'b') { (list = list || []).push(`<li>${memInline(txt)}</li>`); return; }
+    flushL();
+    if (b.t === 'h') out += `<h3 class="mem-h">${memInline(txt)}</h3>`;
+    else if (b.t === 'c') out += `<div class="mem-check${b.done ? ' done' : ''}"><span aria-hidden="true">${b.done ? '☑' : '☐'}</span> ${memInline(txt)}</div>`;
+    else out += `<p class="mem-p">${memInline(txt)}</p>`;
+  });
+  flushG(); flushL();
+  return out || `<div class="empty">Nothing here yet — tap <b>Edit</b> to tell the story and add photos.</div>`;
+}
+function memReadHTML(m) {
+  const cov = memCover(m), ppl = memArr(m.people), tags = memArr(m.tags), day = memDate(m), ago = memYearsAgo(day);
+  const chip = (k, v, ico) => `<button class="mem-chip" data-memf="${k}" data-memv="${escapeHtml(v)}">${icon(ico, 14)}${escapeHtml(v)}</button>`;
+  const out = [...docLinks(m)].map(t => docByTitle(t)).filter(Boolean), back = docBacklinks(m), rel = memRelated(m);
+  const pageBtn = d => `<button class="mem-linkrow" data-memlink="${escapeHtml(d.id)}">${icon(d.kind === 'memory' ? 'image' : 'pencil', 16)}<span>${escapeHtml(docPageTitle(d))}</span>${d.kind === 'memory' ? `<span class="hint">${escapeHtml(memDateLong(memDate(d)))}</span>` : ''}</button>`;
+  return `<div class="mem-page" data-mset="mem">
+    <div class="mem-bar"><button class="back-btn" data-mem-back>← All memories</button><button class="btn btn-ghost btn-sm" data-mem-edit>${icon('pencil', 16)} Edit</button></div>
+    ${cov ? `<button class="mem-hero" data-mview="${escapeHtml(cov.id)}" aria-label="Open the cover ${cov.kind === 'video' ? 'video' : 'photo'}"><img src="${mediaUrl(cov, cov.kind === 'photo' ? 'f' : 't')}" alt=""></button>` : ''}
+    <div class="card mem-sheet">
+      <h1 class="mem-title">${escapeHtml(memTitle(m))}</h1>
+      <div class="mem-props">
+        <div class="mem-prop"><span class="mem-pk">${icon('calendar', 15)}Date</span><span class="mem-pv">${escapeHtml(memDateLong(day))}${ago ? ` <span class="hint">· ${ago}</span>` : ''}</span></div>
+        ${m.place ? `<div class="mem-prop"><span class="mem-pk">${icon('pin', 15)}Place</span><span class="mem-pv">${chip('place', String(m.place).trim(), 'pin')}</span></div>` : ''}
+        ${ppl.length ? `<div class="mem-prop"><span class="mem-pk">${icon('users', 15)}People</span><span class="mem-pv">${ppl.map(v => chip('person', v, 'users')).join('')}</span></div>` : ''}
+        ${tags.length ? `<div class="mem-prop"><span class="mem-pk">${icon('tag', 15)}Tags</span><span class="mem-pv">${tags.map(v => chip('tag', v, 'tag')).join('')}</span></div>` : ''}
+      </div>
+      <div class="mem-body">${memBlocksHTML(m)}</div>
+    </div>
+    ${out.length ? `<div class="card mem-links"><h2>${icon('link', 16)} Links to</h2>${out.map(pageBtn).join('')}</div>` : ''}
+    ${back.length ? `<div class="card mem-links"><h2>${icon('link', 16)} Linked from</h2>${back.map(pageBtn).join('')}</div>` : ''}
+    ${rel.length ? `<div class="card mem-links"><h2>${icon('users', 16)} Same people or place</h2>${rel.map(pageBtn).join('')}</div>` : ''}
+  </div>`;
+}
+
+/* ---------- one memory: edit ---------- */
+function memLinkPickerHTML(m) {
+  const q = memLinkQ.trim().toLowerCase();
+  const pages = DB.docs().filter(d => d.id !== m.id && docPageTitle(d) && (!q || docPageTitle(d).toLowerCase().includes(q))).slice(0, 20);
+  return pages.map(d => `<button class="mem-linkrow" data-memlinkadd="${escapeHtml(d.id)}">${icon(d.kind === 'memory' ? 'image' : 'pencil', 16)}<span>${escapeHtml(docPageTitle(d))}</span></button>`).join('')
+    || '<div class="hint">No other memories or articles to link to yet.</div>';
+}
+function memEditHTML(m) {
+  const fc = memFacets(memList()), ppl = memArr(m.people).map(x => x.toLowerCase()), tg = memArr(m.tags).map(x => x.toLowerCase());
+  const sugg = (k, arr, have) => arr.filter(x => !have.includes(x.v.toLowerCase())).slice(0, 8)
+    .map(x => `<button class="mem-chip add" data-memadd="${k}" data-memv="${escapeHtml(x.v)}">＋ ${escapeHtml(x.v)}</button>`).join('');
+  const sp = sugg('people', fc.person, ppl), st = sugg('tags', fc.tag, tg);
+  return `<div class="mem-bar"><button class="back-btn" data-mem-done>← Done</button></div>
+  <div class="card mem-edit">
+    <input type="text" class="doc-title-input" data-doctitle="${escapeHtml(m.id)}" value="${escapeHtml(m.title || '')}" placeholder="What happened? (a title)" aria-label="Title">
+    <div class="mem-props-edit">
+      <label class="mem-pe"><span>${icon('calendar', 15)}Date</span><input type="date" data-memprop="date" value="${escapeHtml(memDate(m))}"></label>
+      <label class="mem-pe"><span>${icon('pin', 15)}Place</span><input type="text" data-memprop="place" value="${escapeHtml(m.place || '')}" placeholder="Where" maxlength="80" list="mem-places"></label>
+      <label class="mem-pe"><span>${icon('users', 15)}People</span><input type="text" data-memprop="people" value="${escapeHtml(memArr(m.people).join(', '))}" placeholder="Names, with commas between"></label>
+      ${sp ? `<div class="mem-chips">${sp}</div>` : ''}
+      <label class="mem-pe"><span>${icon('tag', 15)}Tags</span><input type="text" data-memprop="tags" value="${escapeHtml(memArr(m.tags).join(', '))}" placeholder="trip, family, first time…"></label>
+      ${st ? `<div class="mem-chips">${st}</div>` : ''}
+      <datalist id="mem-places">${fc.place.slice(0, 30).map(x => `<option value="${escapeHtml(x.v)}"></option>`).join('')}</datalist>
+    </div>
+    <div id="mem-blk-list" data-mset="doc" style="margin-top:10px">${(m.blocks || []).map(blockRow).join('') || '<div class="empty">Empty — add a block below 👇</div>'}</div>
+    <div class="blk-toolbar">
+      <button data-addblk="h">H Heading</button>
+      <button data-addblk="p">¶ Text</button>
+      <button data-addblk="c">☑ Check</button>
+      <button data-addblk="b">• Bullet</button>
+      <button data-mic="#blk-focus-target" id="mem-mic" aria-label="Dictate">🎤</button>
+      <button data-memlinkbtn aria-expanded="${memLinkOpen ? 'true' : 'false'}">${icon('link', 16)} Link</button>
+    </div>
+    ${memLinkOpen ? `<div class="mem-linkpick"><input type="text" inputmode="search" autocomplete="off" id="mem-link-q" placeholder="Find a memory or article…" value="${escapeHtml(memLinkQ)}" aria-label="Find a page to link"><div class="mem-linkpick-list" id="mem-link-list">${memLinkPickerHTML(m)}</div></div>` : ''}
+    ${docMediaActsHTML(m, memDate(m))}
+    <div class="hint" style="margin-top:8px">Photos, videos and voice notes stay on this phone. Backups keep the photos and voice notes, <b>not videos</b>.</div>
+    <div class="btn-row" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-mem-del style="color:var(--bad)">🗑 Delete memory</button></div>
+  </div>`;
+}
+function memSaveProp(id, k, v) {
+  const ds = DB.docs(); const m = ds.find(x => x.id === id); if (!m) return false;
+  if (k === 'date') { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return false; m.date = v; }
+  else if (k === 'place') m.place = String(v || '').trim().slice(0, 80);
+  else if (k === 'people' || k === 'tags') m[k] = memWords(v);
+  else return false;
+  m.updated = new Date().toISOString();
+  return DB.saveDocs(ds);
+}
+function memNew(day) {
+  const ds = DB.docs(), id = 'mem' + Date.now() + Math.floor(Math.random() * 99);
+  ds.unshift({ id, kind: 'memory', title: '', date: day || todayStr(), place: '', people: [], tags: [],
+    blocks: [{ id: 'bk' + Date.now(), t: 'p', text: '' }], created: todayStr(), updated: new Date().toISOString() });
+  if (DB.saveDocs(ds) === false) { toast('Phone storage is full — the memory could not be made', true); return null; }
+  return id;
+}
+
+/* ---------- bulk import ----------
+   Many photos and videos at once, grouped by the day each was TAKEN: from a JPEG's EXIF date,
+   a video's own creation time, or failing those the file's last-modified time. Nothing is
+   uploaded anywhere; each file goes through the same path as one added by hand. */
+function exifTaken(buf) {
+  try {
+    const v = new DataView(buf);
+    if (v.byteLength < 4 || v.getUint16(0) !== 0xFFD8) return null;
+    let p = 2;
+    while (p + 4 <= v.byteLength) {
+      if (v.getUint8(p) !== 0xFF) return null;
+      const mk = v.getUint8(p + 1), len = v.getUint16(p + 2);
+      if (mk === 0xE1 && p + 10 <= v.byteLength && v.getUint32(p + 4) === 0x45786966) {   // "Exif"
+        const t = p + 10, le = v.getUint16(t) === 0x4949;
+        const u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
+        const ascii = (o, n) => { let s2 = ''; for (let i = 0; i < n && t + o + i < v.byteLength; i++) { const c = v.getUint8(t + o + i); if (!c) break; s2 += String.fromCharCode(c); } return s2; };
+        const ifd = (o, want) => {
+          const out = {}, n = u16(o);
+          for (let i = 0; i < n && t + o + 2 + i * 12 + 12 <= v.byteLength; i++) {
+            const e = o + 2 + i * 12, tag = u16(e);
+            if (want.includes(tag)) { const cnt = u32(e + 4); out[tag] = tag === 0x8769 ? u32(e + 8) : ascii(cnt > 4 ? u32(e + 8) : e + 8, cnt); }
+          }
+          return out;
+        };
+        const i0 = ifd(u32(4), [0x8769, 0x0132]);
+        const ex = i0[0x8769] ? ifd(i0[0x8769], [0x9003, 0x9004]) : {};
+        const str = ex[0x9003] || ex[0x9004] || i0[0x0132];
+        const m = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(str || '');
+        if (!m) return null;
+        const ms = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();   // EXIF has no zone: the camera's local time
+        return ms > Date.UTC(1990, 0, 1) && ms < Date.now() + 864e5 ? ms : null;
+      }
+      if (mk === 0xDA) return null;   // the image data starts; no EXIF before it
+      p += 2 + len;
+    }
+  } catch (e) {}
+  return null;
+}
+/* A video's creation time: the 'mvhd' box inside 'moov', in seconds since 1904 (UTC). Only box
+   headers are read, so a 2 GB file costs a few small reads. */
+function mvhdTaken(v) {
+  try {
+    let p = 0;
+    while (p + 16 <= v.byteLength) {
+      const size = v.getUint32(p), type = String.fromCharCode(v.getUint8(p + 4), v.getUint8(p + 5), v.getUint8(p + 6), v.getUint8(p + 7));
+      if (type === 'mvhd') {
+        const ver = v.getUint8(p + 8);
+        const secs = ver === 1 ? v.getUint32(p + 12) * 4294967296 + v.getUint32(p + 16) : v.getUint32(p + 12);
+        const ms = (secs - 2082844800) * 1000;
+        return secs && ms > Date.UTC(1990, 0, 1) && ms < Date.now() + 864e5 ? ms : null;
+      }
+      if (size < 8) return null;
+      p += size;
+    }
+  } catch (e) {}
+  return null;
+}
+async function mp4Taken(f) {
+  let off = 0;
+  for (let i = 0; i < 64 && off + 8 <= f.size; i++) {
+    const h = new DataView(await f.slice(off, off + 16).arrayBuffer());
+    let size = h.getUint32(0), hdr = 8;
+    const type = String.fromCharCode(h.getUint8(4), h.getUint8(5), h.getUint8(6), h.getUint8(7));
+    if (size === 1 && h.byteLength >= 16) { size = h.getUint32(8) * 4294967296 + h.getUint32(12); hdr = 16; }
+    else if (size === 0) size = f.size - off;
+    if (size < hdr) return null;
+    if (type === 'moov') return mvhdTaken(new DataView(await f.slice(off + hdr, Math.min(off + size, off + hdr + 4096)).arrayBuffer()));
+    off += size;
+  }
+  return null;
+}
+async function mediaTakenAt(f) {
+  try {
+    if (/jpe?g/i.test(f.type || '') || /\.jpe?g$/i.test(f.name || '')) { const t = exifTaken(await f.slice(0, 262144).arrayBuffer()); if (t) return t; }
+    if (mediaIsVideo(f)) { const t = await mp4Taken(f); if (t) return t; }
+  } catch (e) {}
+  return f.lastModified || Date.now();
+}
+function memGroupByDay(items) {
+  const g = new Map();
+  items.slice().sort((a, b) => a.t - b.t).forEach(it => { const d = todayStr(new Date(it.t)); if (!g.has(d)) g.set(d, []); g.get(d).push(it); });
+  return [...g].map(([day, list]) => ({ day, items: list }));
+}
+function memImportInput() {
+  let i = document.getElementById('mem-import-input');
+  if (i) return i;
+  i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*,video/*'; i.multiple = true; i.hidden = true; i.id = 'mem-import-input';
+  i.addEventListener('change', () => { const fs = [...(i.files || [])]; i.value = ''; memImportPrepare(fs); });
+  document.body.appendChild(i);
+  return i;
+}
+async function memImportPrepare(files) {
+  files = files.filter(f => /^image\//.test(f.type || '') || mediaIsVideo(f));
+  if (!files.length) { toast('Those are not photos or videos', true); return; }
+  toast('Reading when each was taken…');
+  const items = [];
+  for (const f of files) items.push({ f, t: await mediaTakenAt(f) });
+  _memImport = { items, groups: memGroupByDay(items), mode: 'day', running: false, done: 0 };
+  curMem = null; memEdit = false;
+  if (docHost() === 'memories') { renderMemories(); window.scrollTo(0, 0); } else show('memories');
+}
+function memImportHTML() {
+  const im = _memImport, n = im.items.length;
+  const np = im.items.filter(x => !mediaIsVideo(x.f)).length, nv = n - np;
+  const vmb = Math.round(im.items.filter(x => mediaIsVideo(x.f)).reduce((a, x) => a + x.f.size, 0) / 1048576);
+  const cnt = list => { const v = list.filter(x => mediaIsVideo(x.f)).length, p2 = list.length - v; return [p2 && p2 + ' photo' + (p2 === 1 ? '' : 's'), v && v + ' video' + (v === 1 ? '' : 's')].filter(Boolean).join(', '); };
+  const into = im.mode === 'one' ? 'one memory' : im.groups.length + ' memor' + (im.groups.length === 1 ? 'y' : 'ies');
+  return `${im.running ? '' : '<div class="mem-bar"><button class="back-btn" data-memimp-cancel>← Cancel</button></div>'}
+  <div class="card mem-imp">
+    <h2>Import ${[np && np + ' photo' + (np === 1 ? '' : 's'), nv && nv + ' video' + (nv === 1 ? '' : 's')].filter(Boolean).join(' and ')}</h2>
+    <div class="hint">Taken on ${im.groups.length} day${im.groups.length === 1 ? '' : 's'}. Daylog reads the date each one was taken from the file itself, or when the file was last changed if it does not say.</div>
+    ${im.groups.length > 1 ? `<div class="seg-row" style="margin-top:10px">
+      <button class="seg-btn ${im.mode === 'day' ? 'on' : ''}" data-memimp-mode="day"${im.running ? ' disabled' : ''}>One memory per day</button>
+      <button class="seg-btn ${im.mode === 'one' ? 'on' : ''}" data-memimp-mode="one"${im.running ? ' disabled' : ''}>All in one memory</button></div>` : ''}
+    <ul class="mem-imp-days">${im.groups.map(g => `<li><b>${escapeHtml(memDateLong(g.day))}</b><span>${cnt(g.items)}</span></li>`).join('')}</ul>
+    ${nv ? `<div class="hint">The videos are kept exactly as recorded (${vmb} MB), on this phone only — backup files do not carry videos.</div>` : ''}
+    <button class="btn btn-primary" data-memimp-go style="margin-top:12px"${im.running ? ' disabled' : ''}>${im.running ? `Importing ${im.done} of ${n}…` : 'Import into ' + into}</button>
+  </div>`;
+}
+function memImportPaint() { const b = document.querySelector('[data-memimp-go]'); if (b && _memImport) b.textContent = `Importing ${_memImport.done} of ${_memImport.items.length}…`; }
+async function memImportRun() {
+  const im = _memImport; if (!im || im.running) return;
+  if (!mediaBigVideosOk(im.items.map(x => x.f))) return;
+  im.running = true; im.done = 0;
+  if (docHost() === 'memories') renderMemories();
+  const groups = im.mode === 'one' ? [{ day: im.groups[0].day, items: im.groups.flatMap(g => g.items) }] : im.groups;
+  const made = []; let saved = 0, vids = 0, bad = 0, full = false;
+  _mediaBusy++;
+  try {
+    for (const g of groups) {
+      const id = memNew(g.day); if (!id) { full = true; break; }
+      // the empty text block memNew starts with is not wanted above a gallery
+      const ds = DB.docs(), m = ds.find(x => x.id === id); m.blocks = []; DB.saveDocs(ds);
+      made.push(id);
+      for (const it of g.items) {
+        let rec;
+        try { rec = mediaIsVideo(it.f) ? await mediaVideoRecord(it.f, 'doc:' + id, g.day) : await mediaPhotoRecord(it.f, 'doc:' + id, g.day); }
+        catch (e) { bad++; im.done++; memImportPaint(); continue; }
+        rec.ts = it.t; rec.day = todayStr(new Date(it.t));   // when it was taken, not when it was imported
+        if (!(await mediaAdd(rec))) { full = true; break; }
+        docMediaBlock(id, rec); saved++; if (rec.kind === 'video') vids++;
+        im.done++; memImportPaint();
+      }
+      if (full) break;
+    }
+  } finally { _mediaBusy--; }
+  // a page whose every file failed is not left behind empty
+  const ds = DB.docs(), empty = new Set(made.filter(id => !((ds.find(x => x.id === id) || {}).blocks || []).length));
+  if (empty.size) DB.saveDocs(ds.filter(x => !empty.has(x.id)));
+  const kept = made.filter(id => !empty.has(id));
+  _memImport = null; curMem = kept.length === 1 ? kept[0] : null; memEdit = false;
+  if (docHost() === 'memories') { renderMemories(); window.scrollTo(0, 0); }
+  mediaIdleCheck();
+  if (saved) toast(`${mediaSavedText(saved - vids, vids)} into ${kept.length} memor${kept.length === 1 ? 'y' : 'ies'}`);
+  if (full) toast('Your phone ran out of space part-way — free some up and import the rest', true);
+  else if (bad) toast(bad === 1 ? 'One file could not be read and was skipped' : bad + ' files could not be read and were skipped', true);
+}
+
+/* ---------- the screen ---------- */
+function renderMemories() {
+  const sc = document.getElementById('s-memories'); if (!sc) return;
+  document.getElementById('screen-title').textContent = 'Memories';
+  const sub = document.getElementById('screen-sub');
+  if (_memImport) { sub.textContent = 'Import'; sc.innerHTML = memImportHTML(); return; }
+  const all = memList(), m = curMem && all.find(x => x.id === curMem);
+  if (curMem && !m) { curMem = null; memEdit = false; }
+  if (m && memEdit) {
+    sub.textContent = 'Editing · saves as you type';
+    sc.innerHTML = memEditHTML(m);
+    autoSizeAll(sc.querySelectorAll('.blk'));
+    enableDrag(document.getElementById('mem-blk-list'), ids => {
+      const ds = DB.docs(); const d = ds.find(x => x.id === curMem); if (!d) return;
+      d.blocks = ids.map(id => (d.blocks || []).find(b => b.id === id)).filter(Boolean);
+      d.updated = new Date().toISOString(); DB.saveDocs(ds); renderMemories();
+    });
+    return;
+  }
+  if (m) { sub.textContent = memDateLong(memDate(m)); sc.innerHTML = memReadHTML(m); voicePaint(); return; }
+  sub.textContent = all.length ? `${all.length} memor${all.length === 1 ? 'y' : 'ies'}` : 'Your life, kept';
+  sc.innerHTML = memListHTML();
+}
+/* A photo or video added, deleted or captioned redraws the memory — while editing, only when it
+   holds media, so typing elsewhere is never interrupted (the rule Write follows). */
+function memRefresh() {
+  const sc = document.getElementById('s-memories');
+  if (!sc || !sc.classList.contains('on') || (_memImport && _memImport.running)) return;
+  const m = curMem && memList().find(x => x.id === curMem);
+  if (memEdit && !(m && (m.blocks || []).some(isMediaBlk))) return;
+  const y = window.scrollY; renderMemories(); window.scrollTo({ top: y, behavior: 'instant' });
+}
+function memOpenPage(id) {
+  const d = DB.docs().find(x => x.id === id); if (!d) return;
+  if (d.kind === 'memory') { curMem = id; memEdit = false; if (docHost() === 'memories') { renderMemories(); window.scrollTo(0, 0); } else show('memories'); }
+  else { curDoc = id; show('write'); }
+}
+document.addEventListener('click', (ev) => {
+  const sc = document.getElementById('s-memories');
+  if (!sc || !sc.classList.contains('on') || !ev.target.closest) return;
+  const t = ev.target.closest('[data-mem-new],[data-mem-import],[data-memopen],[data-mem-back],[data-mem-edit],[data-mem-done],[data-mem-del],[data-memf],[data-memf-clear],[data-memlink],[data-memlinkbtn],[data-memlinkadd],[data-memadd],[data-memimp-cancel],[data-memimp-mode],[data-memimp-go]');
+  if (!t) return;
+  const d = t.dataset;
+  if (d.memNew !== undefined) { const id = memNew(); if (id) { curMem = id; memEdit = true; renderMemories(); window.scrollTo(0, 0); const ti = sc.querySelector('.doc-title-input'); if (ti) ti.focus(); } return; }
+  if (d.memImport !== undefined) { memImportInput().click(); return; }
+  if (d.memopen) { curMem = d.memopen; memEdit = false; renderMemories(); window.scrollTo(0, 0); return; }
+  if (d.memBack !== undefined) { curMem = null; memEdit = false; renderMemories(); return; }
+  if (d.memEdit !== undefined) { memEdit = true; memLinkOpen = false; renderMemories(); window.scrollTo(0, 0); return; }
+  if (d.memDone !== undefined) { flushAutosave(); memEdit = false; memLinkOpen = false; renderMemories(); window.scrollTo(0, 0); return; }
+  if (d.memDel !== undefined) {
+    const id = curMem, att = mediaList('doc:' + id, null).map(r => r.id);
+    if (!confirm(att.length ? `Delete this memory and its ${att.length} photo${att.length === 1 ? '' : 's'}, video${att.length === 1 ? '' : 's'} and voice notes? This cannot be undone.` : 'Delete this memory? This cannot be undone.')) return;
+    const drop = () => { const ok = DB.saveDocs(DB.docs().filter(x => x.id !== id)); curMem = null; memEdit = false; renderMemories(); savedToast(ok, 'Memory deleted'); };
+    if (!att.length) { drop(); return; }
+    mediaDelete(att).then(ok => { if (ok) drop(); });
+    return;
+  }
+  if (d.memf) { const f = { k: d.memf, v: d.memv }; memFilter = memFilter && memFilter.k === f.k && memFilter.v.toLowerCase() === f.v.toLowerCase() ? null : f; curMem = null; memEdit = false; renderMemories(); window.scrollTo(0, 0); return; }
+  if (d.memfClear !== undefined) { memFilter = null; renderMemories(); return; }
+  if (d.memlink) { memOpenPage(d.memlink); return; }
+  if (d.memlinkbtn !== undefined) { memLinkOpen = !memLinkOpen; memLinkQ = ''; renderMemories(); const q = document.getElementById('mem-link-q'); if (q) q.focus(); return; }
+  if (d.memlinkadd) {
+    const target = DB.docs().find(x => x.id === d.memlinkadd); if (!target || !curMem) return;
+    const ds = DB.docs(), m = ds.find(x => x.id === curMem); if (!m) return;
+    const link = '[[' + docPageTitle(target) + ']]';
+    const b = (m.blocks || []).find(x => x.id === lastBlk && !isMediaBlk(x));
+    if (b) b.text = (b.text ? b.text.replace(/\s+$/, '') + ' ' : '') + link;
+    else (m.blocks = m.blocks || []).push({ id: 'bk' + Date.now(), t: 'p', text: link });
+    m.updated = new Date().toISOString(); DB.saveDocs(ds);
+    memLinkOpen = false; renderMemories(); toast('Linked to ' + docPageTitle(target));
+    return;
+  }
+  if (d.memadd && curMem) {
+    const m = memList().find(x => x.id === curMem); if (!m) return;
+    memSaveProp(curMem, d.memadd, memArr(m[d.memadd]).concat(d.memv).join(', '));
+    const y = window.scrollY; renderMemories(); window.scrollTo({ top: y, behavior: 'instant' });
+    return;
+  }
+  if (d.memimpCancel !== undefined) { if (_memImport && !_memImport.running) { _memImport = null; renderMemories(); } return; }
+  if (d.memimpMode && _memImport && !_memImport.running) { _memImport.mode = d.memimpMode; renderMemories(); return; }
+  if (d.memimpGo !== undefined) { memImportRun(); return; }
+});
+document.addEventListener('input', (ev) => {
+  const sc = document.getElementById('s-memories');
+  if (!sc || !sc.classList.contains('on')) return;
+  if (ev.target.id === 'mem-q') { memQ = ev.target.value; const r = document.getElementById('mem-results'); if (r) r.innerHTML = memResultsHTML(); return; }
+  if (ev.target.id === 'mem-link-q') {
+    memLinkQ = ev.target.value;
+    const m = memList().find(x => x.id === curMem), l = document.getElementById('mem-link-list');
+    if (m && l) l.innerHTML = memLinkPickerHTML(m);
+    return;
+  }
+  const p = ev.target.closest && ev.target.closest('[data-memprop]');
+  if (p && curMem && p.dataset.memprop !== 'date') memSaveProp(curMem, p.dataset.memprop, p.value);
+});
+document.addEventListener('change', (ev) => {
+  const sc = document.getElementById('s-memories');
+  if (!sc || !sc.classList.contains('on')) return;
+  const p = ev.target.closest && ev.target.closest('[data-memprop]');
+  if (!p || !curMem) return;
+  memSaveProp(curMem, p.dataset.memprop, p.value);
+  // People and tags redraw so the suggestion chips follow; the date redraws the media row's day.
+  if (p.dataset.memprop !== 'place') { const y = window.scrollY; renderMemories(); window.scrollTo({ top: y, behavior: 'instant' }); }
 });
 
 /* ============================================================
@@ -5594,14 +6664,14 @@ function pomoStart(ph) {
   p.run = { phase: ph, endsAt, round: (p.run && ph !== 'focus') ? p.run.round : (p.run ? p.run.round : 1) };
   DB.savePomo(p);
   if (ph === 'focus' && p.cfg.act) { const r = runningSeg(); if (!r || r.act !== p.cfg.act) startAct(p.cfg.act); }
-  else if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act); }   // stop timing on break
+  else if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act, r.pid || ''); }   // stop timing on break
   schedulePomoAlarm(endsAt, phaseName(ph));
   renderFocus();
 }
 function pomoAdvance(silent) {
   const p = pomoState();
   if (!p.run) return;
-  const wasFocus = p.run.phase === 'focus';
+  const wasFocus = p.run.phase === 'focus', endedAt = p.run.endsAt;
   let round = p.run.round;
   if (wasFocus) {
     p.done = { d: todayStr(), n: pomoDoneToday(p) + 1 };
@@ -5614,11 +6684,17 @@ function pomoAdvance(silent) {
     p.run = { phase: 'focus', endsAt: Date.now() + p.cfg.focus * 60000, round };
   }
   DB.savePomo(p);
-  if (silent) { if (!p.cfg.auto) pomoPause(); return; }   // catch-up: just fix state, no side effects/recursion
+  if (silent) {   // catch-up: just fix state, no side effects/recursion
+    // ...except the linked time block. The focus phase ended at its own end time, not when the app
+    // was next opened; left running, Work counted every break and the hours after it.
+    if (wasFocus && p.cfg.act) stopRunningAt(p.cfg.act, endedAt);
+    if (!p.cfg.auto) pomoPause();
+    return;
+  }
   // time-tracker link
   if (p.cfg.act) { const r = runningSeg();
     if (p.run.phase === 'focus') { if (!r || r.act !== p.cfg.act) startAct(p.cfg.act); }
-    else if (r && r.act === p.cfg.act) startAct(r.act); }
+    else if (r && r.act === p.cfg.act) startAct(r.act, r.pid || ''); }
   schedulePomoAlarm(p.run.endsAt, phaseName(p.run.phase));
   try { pomoChime(); } catch (e) {}
   if (navigator.vibrate) navigator.vibrate([300, 120, 300]);
@@ -5630,7 +6706,7 @@ function pomoPause() {
   const p = pomoState(); if (!p.run) return;
   p.run.paused = true; p.run.remain = Math.max(0, p.run.endsAt - Date.now());
   DB.savePomo(p); cancelPomoAlarm();
-  if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act); }
+  if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act, r.pid || ''); }
   renderFocus();
 }
 function pomoResume() {
@@ -5643,7 +6719,7 @@ function pomoResume() {
 }
 function pomoReset() {
   const p = pomoState();
-  if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act); }
+  if (p.cfg.act) { const r = runningSeg(); if (r && r.act === p.cfg.act) startAct(r.act, r.pid || ''); }
   p.run = null; DB.savePomo(p); cancelPomoAlarm(); renderFocus();
 }
 let _pomoAC;
@@ -5801,7 +6877,11 @@ document.addEventListener('click', (ev) => {
     const wrote9 = DB.saveTimebox(tb); scheduleTimeboxAlarms(); renderFocus(); savedToast(wrote9, 'Block added 📦'); return;
   }
   const ts = ev.target.closest('[data-tb-start]');
-  if (ts) { const b = DB.timebox().find(x => x.id === ts.dataset.tbStart); if (b && b.act) { startAct(b.act); toast('▶ ' + actById(b.act).name + ' started'); } return; }
+  if (ts) { const b = DB.timebox().find(x => x.id === ts.dataset.tbStart);
+    if (b && b.act) { const r = runningSeg();
+      // startAct on the running activity is a STOP — ▶ on a timebox for what is already running stopped it
+      if (r && r.act === b.act && !r.pid) toast('▶ ' + actById(b.act).name + ' is already running'); else startAct(b.act); }
+    return; }
   const td = ev.target.closest('[data-tb-del]');
   if (td) { DB.saveTimebox(DB.timebox().filter(x => x.id !== td.dataset.tbDel)); scheduleTimeboxAlarms(); renderFocus(); return; }
 });
@@ -6088,9 +7168,14 @@ function storageRows() {
   const days = Object.keys(DB.entries()).length; if (days) sub('logs', days + ' day' + (days === 1 ? '' : 's'));
   const tx = finTx().length; if (tx) sub('money', tx + ' record' + (tx === 1 ? '' : 's'));
   const tb = DB.timelog().length; if (tb) sub('time', tb + ' block' + (tb === 1 ? '' : 's'));
-  let pb = 0, pn = 0, vb = 0, vn = 0, vms = 0;
-  _media.forEach(r => { if (r.kind === 'photo') { pn++; pb += r.size || 0; } else { vn++; vb += r.size || 0; vms += r.dur || 0; } });
+  let pb = 0, pn = 0, vb = 0, vn = 0, vms = 0, xb = 0, xn = 0, xms = 0;
+  _media.forEach(r => {
+    if (r.kind === 'photo') { pn++; pb += r.size || 0; }
+    else if (r.kind === 'video') { xn++; xb += r.size || 0; xms += r.dur || 0; }
+    else { vn++; vb += r.size || 0; vms += r.dur || 0; }
+  });
   rows.push({ k: 'photos', l: 'Photos', c: '#6d8cff', bytes: pb, sub: pn ? pn + ' photo' + (pn === 1 ? '' : 's') : '' });
+  rows.push({ k: 'videos', l: 'Videos', c: '#f472b6', bytes: xb, sub: xn ? xn + ' video' + (xn === 1 ? '' : 's') + (xms ? ' · ' + fmtClipLen(xms) : '') + ' · not in backups' : '' });
   rows.push({ k: 'voice', l: 'Voice notes', c: '#4ad6c0', bytes: vb, sub: vn ? vn + ' note' + (vn === 1 ? '' : 's') + ' · ' + fmtClipLen(vms) : '' });
   if (_stCache > 0) rows.push({ k: 'app', l: 'App files', c: '#64748b', bytes: _stCache, sub: 'the offline copy of Daylog' });
   return { rows: rows.filter(r => r.bytes > 0).sort((a, b) => b.bytes - a.bytes), chars: t.chars };
@@ -6125,6 +7210,7 @@ function storagePageHTML() {
         : `<button class="btn btn-primary" id="st-shrink">Shrink ${ns} photo${ns === 1 ? '' : 's'}</button>`}
     </div>` : '') + `
     <div class="hint st-note">New photos are saved small (usually 100–300 KB each) and voice notes at about 180 KB a minute.
+      Videos are kept exactly as your camera made them, often 30–100 MB a minute, and stay on this phone only: <b>backup files do not carry videos</b>.
       Android's <b>Settings ▸ Apps ▸ Daylog</b> shows a bigger number than this page, because it also counts the app itself and its temporary files.
       <b>Clear storage</b> there deletes everything listed above, so export a backup first.</div>`;
 }
@@ -6214,7 +7300,12 @@ function renderSettings() {
       <div class="btn-row" style="margin-top:8px">
         <button class="btn btn-ghost btn-sm" id="resync">Push all to Sheet</button>
       </div>
-      <div class="hint" style="margin-top:8px">Saving on one device shows on the others when you open the app or tap Sync now. Newest edit wins.</div>
+      ${sheetScriptOld(s.syncUrl) ? `<div class="sync-old" id="sync-old" role="status"><b>⚠️ Your Sheet's script is out of date.</b> Sync still works, but the old copy can show a journal line starting with “-” as #ERROR! and can break a large sync. To update it:
+        <ol><li>Open the <a href="sheets-setup.html#update">setup page</a> and copy the script.</li>
+        <li>In your sheet: Extensions ▸ Apps Script, select everything, paste over it, Save.</li>
+        <li>Deploy ▸ <b>Manage deployments</b> ▸ ✏️ ▸ Version: <b>New version</b> ▸ Deploy. Your link stays the same. (Not “New deployment”: that makes a new link.)</li>
+        <li>Come back and tap <b>Sync now</b>.</li></ol></div>` : ''}
+      <div class="hint" style="margin-top:8px">Saving on one device shows on the others when you open the app or tap Sync now. Days, tasks, notes and other lists merge item by item, so different changes on two phones both stay; when both phones changed the same item, the newer change wins.</div>
       <details class="sync-what"><summary>Exactly what gets sent, and where</summary>
         <div class="hint">
           <p><b>Off unless you connect it.</b> With no link pasted above, nothing ever leaves this phone.</p>
@@ -6412,7 +7503,8 @@ function renderSettings() {
       row('data-set-page="reminders"', 'bell', 'Reminders', nRem ? `${nRem} set` + (!nativeShell() && s.ntfyOn ? ' · background alarms on' : '') : 'None yet · add a daily nudge') +
       row('data-set-page="tracking"', 'heart', 'Auto-tracking', !hcPlugin() ? 'Needs the Play Store app' : at.on ? 'On · sleep, steps, screen time from your phone' : 'Off · nothing is collected'))}
     ${group('Your data',
-      row('data-set-page="data"', 'download', 'Backup &amp; restore', lastD < 0 ? 'No backup yet · do this once' : lastD === 0 ? 'Last backup today' : `Last backup ${lastD} day${lastD === 1 ? '' : 's'} ago`, lastD < 0 || lastD > 7 ? 'set-warn' : '') +
+      (sheetScriptOld(s.syncUrl) ? row('data-set-page="data"', 'download', 'Backup &amp; restore', 'Your Sheet script is out of date · how to update', 'set-warn')
+        : row('data-set-page="data"', 'download', 'Backup &amp; restore', lastD < 0 ? 'No backup yet · do this once' : lastD === 0 ? 'Last backup today' : `Last backup ${lastD} day${lastD === 1 ? '' : 's'} ago`, lastD < 0 || lastD > 7 ? 'set-warn' : '')) +
       row('data-set-page="storage"', 'hardDrive', 'Storage', storageHomeSub()) +
       row('id="open-report"', 'note', 'Download report (PDF)', 'Your stats as a printable report') +
       row('data-set-page="wipe"', 'trash', 'Delete everything', 'Erase all data on this phone', 'set-danger'))}
@@ -6431,10 +7523,12 @@ document.addEventListener('click', async (ev) => {
   const s = DB.settings();
   if (ev.target.id === 'save-sync') {
     s.syncUrl = document.getElementById('sync-url').value.trim(); DB.saveSettings(s);
-    if (s.syncUrl) { toast('Connected — loading your data…'); pullState(ok => { renderSettings(); toast(ok ? 'Logged in & synced ✅' : 'Connected (nothing to pull yet)'); }); }
+    if (s.syncUrl) { toast('Connected — loading your data…'); pullState((ok, why) => { renderSettings(); toast(ok ? 'Logged in & synced ✅' : syncFailMsg(why), !ok); }); }
     else { renderSettings(); toast('Link cleared'); }
   }
-  if (ev.target.id === 'sync-now') { toast('Syncing…'); pullState(ok => { if (!ok) pushState(true); toast('Synced ✅'); }); }
+  /* A failed pull used to push and say "Synced ✅" anyway, offline included. It says what went
+     wrong now. It does not push either: every save already pushes the whole state. */
+  if (ev.target.id === 'sync-now') { toast('Syncing…'); pullState((ok, why) => { toast(ok ? 'Synced ✅' : syncFailMsg(why), !ok); if (!!document.getElementById('sync-old') !== sheetScriptOld(DB.settings().syncUrl)) renderSettings(); }); }
   if (ev.target.id === 'resync') { toast('Pushing all…'); resyncAll(); }
   if (ev.target.id === 'pis-save') {
     const s2 = DB.settings();
@@ -6585,9 +7679,13 @@ document.addEventListener('click', async (ev) => {
   if (ev.target.id === 'wipe-confirm') {
     if (_wipeStage !== 4) return;
     wipeReset();
+    // A pull still waiting for its reply (Apps Script can take seconds) would write every section
+    // back, with dp.touched gone; a debounced push would post the empty state to the Sheet and
+    // on to the other phone. Neither may happen between here and the reload.
+    _wiped = true; clearTimeout(pushTimer); _pushPending = null;
     const n = wipeEverything();
     const p = mediaTotals();
-    toast(n + ' items' + (p.photos + p.voice ? ` and ${p.photos + p.voice} photos/voice notes` : '') + ' erased. Daylog is empty.');
+    toast(n + ' items' + (p.photos + p.voice + p.videos ? ` and ${p.photos + p.voice + p.videos} photos, videos and voice notes` : '') + ' erased. Daylog is empty.');
     // The photo database must really go too. A flag survives the reload so a delete that was
     // blocked or slow is finished at the next start; the time limit means the reload always comes.
     try { localStorage.setItem('dp.mediaWipe', '1'); } catch (e) {}
@@ -6606,6 +7704,8 @@ document.addEventListener('click', async (ev) => {
       if (status === 'restored') { renderSettingsIfShown(); refreshStreak(); toast(`Restored ${days} day${days === 1 ? '' : 's'} ✅`); }
       else if (status === 'empty') { renderSettingsIfShown(); toast('Connected, but the sheet has no data to restore yet', true); }
       else if (status === 'bad-url') toast('That does not look like a sync link — it ends in /exec', true);
+      else if (status === 'unreadable') toast('That sheet answered, but its copy could not be read. Update the script in it (see the setup page) and try again.', true);
+      else if (status === 'timeout') toast('Your sheet did not answer in time. Wait a moment and tap again.', true);
       else toast('Could not reach that link — check it and try again', true);
     });
     return;
@@ -6937,8 +8037,8 @@ function mediaOrphanCtxs() {
 /* An article's photos whose article is gone come back as a new article holding them. */
 function mediaRestoreDoc(ctx) {
   const id = ctx.slice(4), ds = DB.docs(); if (ds.some(d => d.id === id)) return true;
-  const pics = mediaList(ctx, null).filter(r => r.kind === 'photo');
-  ds.unshift({ id, title: 'Recovered photos', blocks: pics.map((r, i) => ({ id: 'bk' + Date.now() + i, t: 'i', mid: r.id, text: '' })),
+  const pics = mediaList(ctx, null);
+  ds.unshift({ id, title: 'Recovered photos', blocks: pics.map((r, i) => ({ id: 'bk' + Date.now() + i, t: mediaBlockType(r.kind), mid: r.id, text: '' })),
     created: todayStr(), updated: new Date().toISOString() });
   return DB.saveDocs(ds) !== false;
 }
@@ -6957,10 +8057,25 @@ function mediaDayCount(day) {
   _media.forEach(r => { if (r.day === day && r.ctx === 'log') { if (r.kind === 'photo') p++; else v++; } });
   return { p, v };
 }
+/* `bytes` is what a backup would carry: photos and voice notes. Videos are kept apart, because
+   no backup file carries them (see mediaForBackup). */
 function mediaTotals() {
-  let photos = 0, voice = 0, bytes = 0;
-  _media.forEach(r => { if (r.kind === 'photo') photos++; else voice++; bytes += r.size || 0; });
-  return { photos, voice, bytes };
+  let photos = 0, voice = 0, videos = 0, bytes = 0, vbytes = 0;
+  _media.forEach(r => {
+    if (r.kind === 'video') { videos++; vbytes += r.size || 0; return; }
+    if (r.kind === 'photo') photos++; else voice++;
+    bytes += r.size || 0;
+  });
+  return { photos, voice, videos, bytes, vbytes };
+}
+/* Photos and videos are the visual kinds: they share grids, the viewer and a memory's gallery. */
+function mediaVisual(r) { return !!r && (r.kind === 'photo' || r.kind === 'video'); }
+/* One grid tile. A video shows its still (when one could be made) with its length over it. */
+function mediaTileHTML(r, which, label) {
+  if (r.kind === 'video') {
+    return `<button class="mthumb mvid" data-mview="${escapeHtml(r.id)}" aria-label="${escapeHtml(label || 'Video')}${r.dur ? ', ' + fmtClipLen(r.dur) : ''}">${r.thumb ? `<img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async">` : ''}<span class="mvid-badge" aria-hidden="true">${icon('playFill', 13)}${r.dur ? fmtClipLen(r.dur) : ''}</span></button>`;
+  }
+  return `<button class="mthumb" data-mview="${escapeHtml(r.id)}" aria-label="${escapeHtml(label || 'Photo')}${r.caption ? ': ' + escapeHtml(r.caption) : ''}"><img src="${mediaUrl(r, which || 't')}" alt="" loading="lazy" decoding="async"></button>`;
 }
 function fmtBytes(n) {
   if (n < 1024) return n + ' B';
@@ -7075,43 +8190,107 @@ function mediaInputs() {
   if (document.getElementById('media-cam')) return;
   const mk = (id, extra) => {
     const i = document.createElement('input');
-    i.type = 'file'; i.accept = 'image/*'; i.id = id; i.hidden = true;
+    i.type = 'file'; i.accept = id === 'media-vcam' ? 'video/*' : id === 'media-pick' ? 'image/*,video/*' : 'image/*'; i.id = id; i.hidden = true;
     Object.assign(i, extra);
     i.addEventListener('change', () => { const fs = [...(i.files || [])]; i.value = ''; mediaTakeFiles(fs); });
     document.body.appendChild(i);
   };
   mk('media-cam', {}); document.getElementById('media-cam').setAttribute('capture', 'environment');
+  mk('media-vcam', {}); document.getElementById('media-vcam').setAttribute('capture', 'environment');
   mk('media-pick', { multiple: true });
 }
 function mediaPick(how, ctx, day) {
   if (!mediaSupported()) { toast('This browser cannot store photos', true); return; }
   mediaInputs();
   _mediaTarget = { ctx, day };
-  document.getElementById(how === 'camera' ? 'media-cam' : 'media-pick').click();
+  document.getElementById(how === 'camera' ? 'media-cam' : how === 'video' ? 'media-vcam' : 'media-pick').click();
+}
+function mediaIsVideo(f) { return /^video\//.test(f.type || '') || (!f.type && /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(f.name || '')); }
+/* One clip this big is a real share of a phone's space, and it is kept as the camera made it. */
+function mediaBigVideosOk(files) {
+  const big = files.filter(f => mediaIsVideo(f) && f.size > VIDEO_BIG_MB * 1048576);
+  if (!big.length) return true;
+  const mb = Math.round(big.reduce((n, f) => n + f.size, 0) / 1048576);
+  return confirm(`${big.length === 1 ? 'This video is' : big.length + ' of these videos are'} ${mb} MB. Videos are kept exactly as recorded, on this phone only, and backups do not carry them.\n\nAdd ${big.length === 1 ? 'it' : 'them'}?`);
 }
 async function mediaTakeFiles(files) {
   const t = _mediaTarget; if (!t || !files.length) return;
-  const imgs = files.filter(f => /^image\//.test(f.type) || !f.type);
-  if (!imgs.length) { toast('That is not a photo', true); return; }
-  if (imgs.length > 1) toast(`Adding ${imgs.length} photos…`);
+  const imgs = files.filter(f => /^image\//.test(f.type) || mediaIsVideo(f) || !f.type);
+  if (!imgs.length) { toast('That is not a photo or a video', true); return; }
+  if (!mediaBigVideosOk(imgs)) return;
+  if (imgs.length > 1) toast(`Adding ${imgs.length}…`);
   const newNote = t.ctx === 'note:new' ? mediaNewNoteId() : null;
   const ctx = newNote ? 'note:' + newNote : t.ctx;
-  let saved = 0, bad = 0;
+  let saved = 0, bad = 0, vids = 0;
   _mediaBusy++;
   try {
     for (const f of imgs) {
       let rec;
-      try { rec = await mediaPhotoRecord(f, ctx, t.day); } catch (e) { bad++; continue; }
-      if (await mediaAdd(rec)) saved++; else break;      // out of space: stop, mediaAdd said so
-      if (ctx.indexOf('doc:') === 0) docPhotoBlock(ctx.slice(4), rec.id);
+      try { rec = mediaIsVideo(f) ? await mediaVideoRecord(f, ctx, t.day) : await mediaPhotoRecord(f, ctx, t.day); } catch (e) { bad++; continue; }
+      if (await mediaAdd(rec)) { saved++; if (rec.kind === 'video') vids++; } else break;      // out of space: stop, mediaAdd said so
+      if (ctx.indexOf('doc:') === 0) docMediaBlock(ctx.slice(4), rec);
       // The note exists from the FIRST saved photo, so an interruption cannot strand the rest.
       if (newNote && saved === 1) { mediaCommitNote(newNote); mediaAfterNote(); }
     }
   } finally { _mediaBusy--; }
   refreshMediaSlots();
   mediaIdleCheck();
-  if (saved) { buzz(8); toast(saved === 1 ? 'Photo saved' : saved + ' photos saved'); }
-  if (bad) toast(bad === 1 ? 'That photo could not be read — try a different one' : bad + ' photos could not be read', true);
+  if (saved) { buzz(8); toast(mediaSavedText(saved - vids, vids)); }
+  if (bad) toast(bad === 1 ? 'That file could not be read — try a different one' : bad + ' files could not be read', true);
+}
+
+function mediaSavedText(p, v) {
+  const bits = [];
+  if (p) bits.push(p === 1 ? '1 photo' : p + ' photos');
+  if (v) bits.push(v === 1 ? '1 video' : v + ' videos');
+  const t = bits.join(' and ') + ' saved';
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/* ---------- videos ----------
+   Kept exactly as the camera or gallery made them: re-encoding on a phone would take minutes and
+   a lot of battery for a long clip. What is made here is a still for the tile (a frame near the
+   start), and its shape and length. A clip the WebView cannot decode (some HEVC files) is still
+   saved, with a plain tile, and plays wherever the phone can play it. */
+const VIDEO_BIG_MB = 300;
+let VIDEO_META_WAIT = 8000;   // a stuck decoder must not hold the save (tests shorten it)
+function mediaVideoMeta(blob) {
+  return new Promise(res => {
+    let done = false, url = null, t = null;
+    const v = document.createElement('video');
+    const end = out => {
+      if (done) return; done = true; clearTimeout(t);
+      try { v.removeAttribute('src'); } catch (e) {}
+      if (url) URL.revokeObjectURL(url);
+      res(out);
+    };
+    t = setTimeout(() => end({}), VIDEO_META_WAIT);
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.onerror = () => end({});
+    v.onloadedmetadata = () => {
+      const meta = { w: v.videoWidth || 0, h: v.videoHeight || 0, dur: isFinite(v.duration) ? Math.round(v.duration * 1000) : 0 };
+      v.onseeked = async () => {
+        try {
+          const f = mediaFit(meta.w || 320, meta.h || 180, 320);
+          const c = document.createElement('canvas'); c.width = f.w; c.height = f.h;
+          c.getContext('2d').drawImage(v, 0, 0, f.w, f.h);
+          let b = await new Promise(r => c.toBlob(r, 'image/webp', 0.6));
+          if (b && b.type !== 'image/webp') b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.7));
+          if (b && b.size) meta.thumb = b;
+        } catch (e) {}
+        end(meta);
+      };
+      try { v.currentTime = Math.min(0.5, (isFinite(v.duration) ? v.duration : 1) / 10); } catch (e) { end(meta); }
+    };
+    try { url = URL.createObjectURL(blob); v.src = url; } catch (e) { end({}); }
+  });
+}
+async function mediaVideoRecord(file, ctx, day) {
+  const meta = await mediaVideoMeta(file);
+  // The File itself is stored: IndexedDB keeps it on disk, where a copy would sit in memory.
+  const rec = { id: mediaId(), kind: 'video', mime: file.type || 'video/mp4', blob: file, day, ctx, ts: Date.now(), size: file.size };
+  ['w', 'h', 'dur', 'thumb'].forEach(k => { if (meta[k]) rec[k] = meta[k]; });
+  return rec;
 }
 
 /* ---------- voice notes ---------- */
@@ -7209,6 +8388,7 @@ async function voiceSave(r) {
   const ok = await mediaAdd({ id: mediaId(), kind: 'voice', mime: r.mime, blob, day: r.day, ctx: newNote ? 'note:' + newNote : r.ctx,
     ts: r.t0, dur: r.dur, size: blob.size });
   if (ok && newNote) { mediaCommitNote(newNote); mediaAfterNote(); }
+  if (ok && r.ctx.indexOf('doc:') === 0) { const rec = [..._media.values()].find(x => x.ts === r.t0 && x.ctx === r.ctx && x.kind === 'voice'); if (rec) docMediaBlock(r.ctx.slice(4), rec); }
   refreshMediaSlots();
   if (!ok) return;
   buzz(8);
@@ -7256,16 +8436,16 @@ function voicePaint() {
    Log screen around a half-typed journal. */
 function mediaSlot(ctx, day, opts) {
   opts = opts || {};
-  return `<div class="media-slot${opts.compact ? ' compact' : ''}" data-mctx="${escapeHtml(ctx)}" data-mday="${escapeHtml(day)}"${opts.compact ? ' data-mcompact="1"' : ''}>${mediaSlotHTML(ctx, day, opts)}</div>`;
+  return `<div class="media-slot${opts.compact ? ' compact' : ''}${opts.recOnly ? ' rec-only' : ''}" data-mctx="${escapeHtml(ctx)}" data-mday="${escapeHtml(day)}"${opts.compact ? ' data-mcompact="1"' : ''}${opts.recOnly ? ' data-mreconly="1"' : ''}>${mediaSlotHTML(ctx, day, opts)}</div>`;
 }
 function mediaSlotHTML(ctx, day, opts) {
   opts = opts || {};
+  if (opts.recOnly && !(_rec && _rec.ctx === ctx && _rec.day === day)) return '';   // empty unless recording here
   if (!mediaSupported()) return opts.compact ? '' : '<div class="hint">This browser cannot store photos or voice notes.</div>';
   if (!_mediaReady) return opts.compact ? '' : '<div class="hint">Loading…</div>';
   const items = mediaList(ctx, ctx === 'log' ? day : null);
-  const photos = items.filter(r => r.kind === 'photo'), voices = items.filter(r => r.kind === 'voice');
-  const grid = photos.length ? `<div class="mgrid">${photos.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(mediaWhen(r.ts))}${r.caption ? ': ' + escapeHtml(r.caption) : ''}">
-      <img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>` : '';
+  const photos = items.filter(mediaVisual), voices = items.filter(r => r.kind === 'voice');
+  const grid = photos.length ? `<div class="mgrid">${photos.map(r => mediaTileHTML(r, 't', (r.kind === 'video' ? 'Video' : 'Photo') + ' from ' + mediaWhen(r.ts))).join('')}</div>` : '';
   const vlist = voices.map(r => voiceRowHTML(r, true)).join('');
   const recHere = _rec && _rec.ctx === ctx && _rec.day === day;
   const recBar = recHere ? `<div class="vrec" role="status">
@@ -7275,6 +8455,7 @@ function mediaSlotHTML(ctx, day, opts) {
         <button class="btn btn-ghost" data-vrec-cancel>Discard</button>
         <button class="btn btn-primary" data-vrec-stop>${icon('check', 18)} Save</button>
       </div></div>` : '';
+  if (opts.recOnly) return recBar;   // a page's own blocks show its media; this slot only shows a recording in progress
   if (opts.compact) return grid + (vlist ? `<div class="vlist">${vlist}</div>` : '') + recBar;
   const empty = !items.length && !recHere
     ? `<div class="media-empty">A photo of something from today, or a voice note while it is fresh. They stay on this phone and are saved in your backup file.</div>` : '';
@@ -7300,7 +8481,7 @@ function refreshMediaSlots() {
   const hs = document.getElementById('s-history');
   if (hs && hs.classList.contains('on') && !histDay && histTab === 'photos') { const y = window.scrollY; renderHistory(); window.scrollTo({ top: y, behavior: 'instant' }); }
   document.querySelectorAll('.media-slot').forEach(s => {
-    s.innerHTML = mediaSlotHTML(s.dataset.mctx, s.dataset.mday, { compact: !!s.dataset.mcompact });
+    s.innerHTML = mediaSlotHTML(s.dataset.mctx, s.dataset.mday, { compact: !!s.dataset.mcompact, recOnly: !!s.dataset.mreconly });
   });
   voicePaint();
   const lc = document.getElementById('media-log-count');
@@ -7324,7 +8505,7 @@ let _mview = null;   // { ids, i }
 function mediaViewOpen(id, set) {
   const rec = _media.get(id); if (!rec) return;
   const ids = (set && set.length && set.includes(id)) ? set.slice()
-    : mediaList(rec.ctx, rec.ctx === 'log' ? rec.day : null).filter(r => r.kind === 'photo').map(r => r.id);
+    : mediaList(rec.ctx, rec.ctx === 'log' ? rec.day : null).filter(mediaVisual).map(r => r.id);
   _mview = { ids, i: Math.max(0, ids.indexOf(id)) };
   let el = document.getElementById('media-view');
   if (!el) { el = document.createElement('div'); el.id = 'media-view'; el.className = 'mview'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); mediaSwipe(el); }
@@ -7336,16 +8517,20 @@ function mediaViewPaint() {
   const id = _mview.ids[_mview.i], rec = _media.get(id);
   if (!rec) { mediaViewClose(); return; }
   const n = _mview.ids.length;
-  const canShare = !!nativeSharePlugin() || !!navigator.canShare || !window.Capacitor;
-  el.setAttribute('aria-label', 'Photo ' + (_mview.i + 1) + ' of ' + n);
+  const vid = rec.kind === 'video';
+  // the Play app's share plugin takes images only; a video needs the next native build
+  const canShare = vid ? (!window.Capacitor || !!navigator.canShare) : (!!nativeSharePlugin() || !!navigator.canShare || !window.Capacitor);
+  el.setAttribute('aria-label', (vid ? 'Video ' : 'Photo ') + (_mview.i + 1) + ' of ' + n);
   el.innerHTML = `
     <div class="mview-top">
       <div class="mview-when"><b>${escapeHtml(prettyDate(rec.day))}</b><span>${escapeHtml(mediaWhen(rec.ts))}${n > 1 ? ' · ' + (_mview.i + 1) + ' of ' + n : ''}</span></div>
       <button class="mview-x" data-mview-close aria-label="Close">${icon('x', 22)}</button>
     </div>
-    <div class="mview-stage"><img class="mview-img" src="${mediaUrl(rec, 'f')}" alt="${escapeHtml(rec.caption || 'Photo')}"></div>
-    ${n > 1 ? `<button class="mview-nav prev" data-mview-step="-1" aria-label="Previous photo"${_mview.i === 0 ? ' disabled' : ''}>${icon('chevL', 26)}</button>
-      <button class="mview-nav next" data-mview-step="1" aria-label="Next photo"${_mview.i === n - 1 ? ' disabled' : ''}>${icon('chevR', 26)}</button>` : ''}
+    <div class="mview-stage">${vid
+      ? `<video class="mview-img mview-vid" src="${mediaUrl(rec, 'f')}"${rec.thumb ? ` poster="${mediaUrl(rec, 't')}"` : ''} controls playsinline preload="metadata" aria-label="${escapeHtml(rec.caption || 'Video')}"></video>`
+      : `<img class="mview-img" src="${mediaUrl(rec, 'f')}" alt="${escapeHtml(rec.caption || 'Photo')}">`}</div>
+    ${n > 1 ? `<button class="mview-nav prev" data-mview-step="-1" aria-label="Previous"${_mview.i === 0 ? ' disabled' : ''}>${icon('chevL', 26)}</button>
+      <button class="mview-nav next" data-mview-step="1" aria-label="Next"${_mview.i === n - 1 ? ' disabled' : ''}>${icon('chevR', 26)}</button>` : ''}
     <div class="mview-bar">
       <input class="mview-cap" type="text" maxlength="200" data-mcap="${rec.id}" placeholder="Add a caption…" value="${escapeHtml(rec.caption || '')}" aria-label="Caption">
       <div class="mview-acts">
@@ -7417,8 +8602,22 @@ async function mediaShareBlob(rec) {
     return b || rec.blob;
   } catch (e) { return rec.blob; }
 }
+function mediaVideoExt(mime) { return /quicktime/.test(mime) ? '.mov' : /webm/.test(mime) ? '.webm' : /3gpp/.test(mime) ? '.3gp' : '.mp4'; }
 async function mediaShare(id) {
   const rec = _media.get(id); if (!rec) return;
+  if (rec.kind === 'video') {
+    const name = 'daylog-' + rec.day + '-' + rec.id + mediaVideoExt(rec.mime || '');
+    try {
+      const f = new File([rec.blob], name, { type: rec.mime || 'video/mp4' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    if (!window.Capacitor) {
+      const u = URL.createObjectURL(rec.blob), a = document.createElement('a'); a.href = u; a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+      toast('Saved to your downloads'); return;
+    }
+    toast('Sharing videos needs the next Daylog update from the Play Store', true); return;
+  }
   const blob = await mediaShareBlob(rec);
   const name = 'daylog-' + rec.day + '-' + rec.id + (blob.type === 'image/webp' ? '.webp' : '.jpg');
   const nat = nativeSharePlugin();
@@ -7440,16 +8639,17 @@ async function mediaShare(id) {
 }
 async function mediaConfirmDelete(id) {
   const rec = _media.get(id); if (!rec) return;
-  if (!confirm(rec.kind === 'photo' ? 'Delete this photo? This cannot be undone.' : 'Delete this voice note? This cannot be undone.')) return;
+  const what = rec.kind === 'photo' ? 'photo' : rec.kind === 'video' ? 'video' : 'voice note';
+  if (!confirm(`Delete this ${what}? This cannot be undone.`)) return;
   if (!(await mediaDelete(id))) return;
-  if (rec.ctx.indexOf('doc:') === 0) docDropBlocks(rec.ctx.slice(4), b => b.t === 'i' && b.mid === id);
+  if (rec.ctx.indexOf('doc:') === 0) docDropBlocks(rec.ctx.slice(4), b => isMediaBlk(b) && b.mid === id);
   if (_mview) {
     _mview.ids = _mview.ids.filter(x => x !== id);
     if (!_mview.ids.length) mediaViewClose();
     else { _mview.i = Math.min(_mview.i, _mview.ids.length - 1); mediaViewPaint(); }
   }
   refreshMediaSlots();
-  toast(rec.kind === 'photo' ? 'Photo deleted' : 'Voice note deleted');
+  toast(what.charAt(0).toUpperCase() + what.slice(1) + ' deleted');
 }
 document.addEventListener('click', (ev) => {
   const t = ev.target.closest && ev.target.closest('[data-madd],[data-mrec],[data-vrec-stop],[data-vrec-cancel],[data-vplay],[data-mview],[data-mdel],[data-mshare],[data-mview-close],[data-mview-step],[data-mview-day]');
@@ -7466,7 +8666,8 @@ document.addEventListener('click', (ev) => {
   if (d.vplay) { voiceToggle(d.vplay); return; }
   if (d.mview) {
     const set = t.closest('[data-mset]');
-    mediaViewOpen(d.mview, set ? [...set.querySelectorAll('[data-mview]')].map(x => x.dataset.mview) : null);
+    // once each: a memory's cover is also a tile in its gallery
+    mediaViewOpen(d.mview, set ? [...new Set([...set.querySelectorAll('[data-mview]')].map(x => x.dataset.mview))] : null);
     return;
   }
   if (d.mviewDay) { mediaViewClose(); dayOpen(d.mviewDay); return; }
@@ -7498,8 +8699,11 @@ async function mediaForBackup() {
   if (!mediaSupported()) return { items: [], skipped: 0, bytes: 0 };
   let all;
   try { all = await mediaReadAll(); } catch (e) { return { items: [], skipped: -1, bytes: 0 }; }
-  const items = []; let skipped = 0, bytes = 0;
+  const items = []; let skipped = 0, bytes = 0, videos = 0;
   for (const r of all) {
+    // A video can be hundreds of MB; as base64 inside one JSON string it would run the WebView
+    // out of memory. They stay on this phone, and every place that talks about backups says so.
+    if (r && r.kind === 'video') { videos++; continue; }
     try {
       const it = { id: r.id, kind: r.kind, mime: r.mime, day: r.day, ctx: r.ctx, ts: r.ts, data: await blobToB64(r.blob) };
       if (r.thumb) it.thumb = await blobToB64(r.thumb);
@@ -7507,7 +8711,7 @@ async function mediaForBackup() {
       items.push(it); bytes += r.size || 0;
     } catch (e) { skipped++; }
   }
-  return { items, skipped, bytes };
+  return { items, skipped, bytes, videos };
 }
 /* What goes into an export, decided BEFORE anything is read:
    - an old Play build with no file writer falls back to a copy-paste box, and a clipboard
@@ -7521,8 +8725,18 @@ async function mediaForExport() {
   const none = (note, skipped) => ({ items: [], skipped: skipped || 0, bytes: 0, note: note || '' });
   if (!mediaSupported()) return none();
   if (!_mediaReady) await Promise.race([mediaLoad(), new Promise(r => setTimeout(r, 8000))]);
-  const t = mediaTotals(), n = t.photos + t.voice;
-  if (!n) return none();
+  let t = mediaTotals(), n = t.photos + t.voice;
+  if (!n) {
+    /* The in-memory list is also empty when the first read at start-up failed (that error is
+       swallowed) or is still slow. A backup must not take that for "no photos": it would be
+       saved without them, stamped as today's backup, and Delete everything would then trust it.
+       Ask the database itself. */
+    const onDisk = await Promise.race([mediaReadAll().catch(() => null), new Promise(r => setTimeout(() => r(null), 8000))]);
+    if (!onDisk) return none('', -1);
+    if (!onDisk.some(r => r && r.kind !== 'video')) return none();   // nothing a backup carries
+    await mediaLoad(); t = mediaTotals(); n = t.photos + t.voice;
+    if (!n) return none('', -1);
+  }
   const sp = nativeSharePlugin();
   if (window.Capacitor && !(sp && sp.saveTextFile)) {
     return none(`This app version can only copy a backup as text, so your ${n} photos and voice notes are NOT in it. Update Daylog in the Play Store to back them up.`);
@@ -7548,6 +8762,10 @@ function mediaItemValid(it) {
 async function mediaRestore(list) {
   const res = { added: 0, had: 0, bad: 0, failed: 0 };
   if (!mediaSupported() || !Array.isArray(list)) return res;
+  _mediaBusy++;   // an app-update reload must wait: it would cut the restore off half-way, unreported
+  try { return await mediaRestoreRun(list, res); } finally { _mediaBusy--; mediaIdleCheck(); }
+}
+async function mediaRestoreRun(list, res) {
   if (!_mediaReady) await mediaLoad();
   for (const it of list) {
     if (!mediaItemValid(it)) { res.bad++; continue; }
@@ -7585,7 +8803,7 @@ function mediaWipe() {
 }
 
 /* Everything the app stores, for a COMPLETE backup/restore. */
-const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'pjnames', 'gapskip', 'cardratio',
+const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'pjnames', 'actnames', 'gapskip', 'cardratio',
   'finaccts', 'fintx', 'finmarks', 'finbudget', 'fincats', 'finset', 'gym', 'exercises', 'reminders', 'timelog', 'timeacts', 'events', 'docs', 'habitcfg', 'actcfg', 'deepcfg', 'gymcfg', 'corecfg', 'daycfg', 'gymgroups', 'navcfg', 'pomo', 'timebox', 'pomohist', 'health', 'goals', 'logsec', 'awards', 'freshSeen',
   /* Added v230. These are the user's own CHOICES and earned state, and leaving them out meant
      a wipe-then-restore silently reset them while the app said "Backup restored" — the export
@@ -7604,6 +8822,8 @@ const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'pjnames'
      tools/check-backup-keys.mjs mean what it says. */
   'settings'];
 
+/* The on/off choices above, stored as the string '1' and so exported as the number 1. */
+const BACKUP_FLAG_KEYS = ['hapticsOff', 'ringOff', 'throwbackOff', 'moodMeterOff', 'nudgeOff', 'usageDisclosure', 'exactAsked'];
 /* Keys the app writes that are DELIBERATELY not backed up, because they describe this install
    rather than the person using it: restoring them onto a fresh device would be wrong.
    This used to be prose in the comment above, which meant nothing could check it. It is a list
@@ -7622,7 +8842,8 @@ const BACKUP_EXCLUDED = [
   'lastBackup',                        // when this device last exported; restoring it misreports
   'quotaWarn',                         // storage-pressure warning state
   'sampleMeta',                        // marks which rows are seeded demo data on this install
-  'touched', 'pausedAct',
+  'touched', 'pausedAct', 'pausedPid', 'timelogDel', 'listAt', 'listDel', 'gymAt',
+  'sheetScript',                       // which script version this device's sync link answered with
   'rateAsk', 'backupNudge', 'awardsInit',
   'ntfy.sent',                         // notification de-dup; replaying it would suppress alerts
   'logsecMigrated', 'moodInputMigrated',   // one-shot migration markers
@@ -7631,7 +8852,7 @@ const BACKUP_EXCLUDED = [
    carry them; each has its own export and restore code. `_media` is the photos and voice notes
    held in IndexedDB (mediaForBackup / mediaRestore). tools/check-backup-keys.mjs checks every
    one is written by exportData AND read by importData, so one side cannot quietly go missing. */
-const BACKUP_EXTRA = ['_media'];
+const BACKUP_EXTRA = ['_media', '_at', '_stamps'];   // `_at`: when the backup was taken; `_stamps`: each list item's change time — both read on restore
 /* Deleting everything is irreversible, so it is deliberately hard to do by accident.
    Four stages, in memory only — a reload, a crash or leaving Settings resets it to 0:
      0  the plain button
@@ -7664,7 +8885,7 @@ function wipeStageHTML() {
         and everything else Daylog holds on this phone.</div>
       <div class="hint" style="margin:8px 0">${lb
         ? `Your last backup was <b>${days === 0 ? 'today' : days + ' day' + (days === 1 ? '' : 's') + ' ago'}</b>.`
-        : `<b>You have never exported a backup.</b>`} Anything logged since then is gone for good.</div>
+        : `<b>You have never exported a backup.</b>`} Anything logged since then is gone for good.${mediaTotals().videos ? ` <b>Your ${mediaTotals().videos} video${mediaTotals().videos === 1 ? '' : 's'} are in no backup</b> and go for good either way.` : ''}</div>
       <div class="btn-row">
         <button class="btn btn-primary btn-sm" id="wipe-export">⬇ Export a backup first</button>
         ${back}
@@ -7724,13 +8945,19 @@ async function exportData() {
   const { data: out, skipped } = backupBlob();
   const media = await mediaForExport();
   if (media.items.length) out._media = media.items;
+  out._at = Date.now();
+  out._stamps = { at: listMeta('dp.listAt'), del: listMeta('dp.listDel') };
   // Await it, and only stamp the date if the file actually reached the user. Stamping
   // unconditionally meant Settings said "last backup: today ✅" after a cancelled share
   // sheet — the single most dangerous lie this app could tell.
   const r = await saveFile('daily-pulse-backup-' + todayStr() + '.json', JSON.stringify(out, null, 2), 'application/json');
-  if (saveOk(r)) localStorage.setItem('dp.lastBackup', String(Date.now()));
+  // ...and not when the photos and voice notes could not be read: the delete flow trusts this date.
+  // Not on 'copy' either: a textarea opened is not a file in the person's hands. And not when a
+  // section was left out — "last backup: today" would then vouch for an incomplete file.
+  if (saveOk(r) && r !== 'copy' && !skipped.length && !(media.skipped < 0)) localStorage.setItem('dp.lastBackup', String(Date.now()));
   // Say so if the file is incomplete. A partial backup presented as a whole one is the failure
   // this app keeps having to unlearn — and here it would not be noticed until a restore.
+  const vids = mediaTotals().videos;
   if (saveOk(r) && skipped.length) {
     toast(`Backed up, but ${skipped.length} section(s) were unreadable and left out: ${skipped.join(', ')}`, true);
   } else if (saveOk(r) && media.note) {
@@ -7738,8 +8965,22 @@ async function exportData() {
   } else if (saveOk(r) && media.skipped) {
     toast(media.skipped < 0 ? 'Backed up, but your photos and voice notes could not be read and are NOT in this file'
       : `Backed up, but ${media.skipped} photo(s)/voice note(s) could not be read and were left out`, true);
+  } else if (saveOk(r) && vids) {
+    toast(`Backed up. Your ${vids} video${vids === 1 ? '' : 's'} stay${vids === 1 ? 's' : ''} on this phone only: backup files do not carry videos.`);
   }
   return r;
+}
+/* The sample preview's demo rows are marked `sample: true`, but the marker list (dp.sampleMeta)
+   describes this install and is not backed up. A backup taken during the preview restored 14
+   fake days as permanent real data — no banner, nothing for "Clear sample" to find. */
+function backupDropSample(out) {
+  const meta = safeParse(localStorage.getItem('dp.sampleMeta'), null);
+  if (!meta) return;
+  if (out.entries) Object.keys(out.entries).forEach(d => { if (out.entries[d] && out.entries[d].sample) delete out.entries[d]; });
+  if (out.health) Object.keys(out.health).forEach(d => { if (out.health[d] && out.health[d].sample) delete out.health[d]; });
+  const tlIds = new Set(meta.timelog || []);
+  if (Array.isArray(out.timelog)) out.timelog = out.timelog.filter(s => !(s && (s.sample || tlIds.has(s.id))));
+  if (out.pomohist && typeof out.pomohist === 'object' && Array.isArray(meta.pomo)) meta.pomo.forEach(d => { delete out.pomohist[d]; });
 }
 function backupBlob() {
   // Everything goes through BACKUP_KEYS. `settings` used to be special-cased here and matched
@@ -7757,6 +8998,7 @@ function backupBlob() {
     try { out[k] = JSON.parse(raw); }
     catch (e) { skipped.push(k); }
   });
+  backupDropSample(out);
   return { data: out, skipped };
 }
 /* Is this actually a Daylog backup?
@@ -7790,7 +9032,19 @@ function validateBackup(d) {
   // rendering rather than restoring anything.
   const bad = keys.filter(k => {
     const v = d[k];
-    return typeof v === 'number' || (typeof v === 'string' && v.length > 512);
+    // The on/off choices are stored as '1', so a backup carries them as the number 1. Rejecting
+    // every number dropped all seven on restore while it still said "Backup restored".
+    if (BACKUP_FLAG_KEYS.includes(k) && (v === 1 || v === true)) return false;
+    if (typeof v === 'number' || (typeof v === 'string' && v.length > 512)) return true;
+    // A list where an object belongs, or the reverse, is written fine and then breaks the screen
+    // that reads it (tasks.filter is not a function), on every visit. Hand-edited files only.
+    // (Static, from LIST_SYNC and the three stores that are certainly objects: this function
+    // is run on its own by tools/check-import.mjs, with no storage behind it.)
+    if (v && typeof v === 'object') {
+      const wantList = LIST_SYNC.includes(k) ? true : ['entries', 'gym', 'settings'].includes(k) ? false : null;
+      if (wantList !== null && Array.isArray(v) !== wantList) return true;
+    }
+    return false;
   });
   // `keys.length > 0` matters: without it, zero recognised keys makes this 0 === 0 and the file
   // is rejected here with the wrong explanation. Two branches were covering the empty case with
@@ -7800,6 +9054,90 @@ function validateBackup(d) {
     return { ok: false, reason: 'That file has Daylog section names but the wrong contents. Nothing was changed.', keys: [] };
   }
   return { ok: true, reason: '', keys: keys.filter(k => !bad.includes(k)) };
+}
+/* A restore replaces lists whose items this phone has change stamps and delete records for.
+   An item the restore brings back (deleted here, or never here) is stamped now and its delete
+   record dropped: bringing things back is what a restore is often for, and otherwise the delete
+   record would remove it again on the next pull, here and on every other phone. An item the
+   restore rolls back to an older version loses its stamp instead, since the stamp was for the
+   version just replaced; a newer edit of it on the other phone then still wins. */
+function listIds(keys) {
+  const out = {};
+  LIST_SYNC.filter(k => keys.includes(k)).forEach(key => { out[key] = listItemsOf(localStorage.getItem('dp.' + key)); });
+  return out;
+}
+/* When a backup was taken. New backups say (`_at`); for an older one the newest day or time
+   block inside it is the nearest thing, and a backup with neither counts as very old. */
+function backupTime(at, entries, timelog) {
+  const now = Date.now();   // never in the future (a hand-edited file, a wrong clock): it would beat every edit until then
+  if (+at) return Math.min(+at, now);
+  let t = 0;
+  Object.values(entries && typeof entries === 'object' ? entries : {}).forEach(e => { const u = e && Date.parse(e.updatedAt); if (u > t) t = u; });
+  (Array.isArray(timelog) ? timelog : []).forEach(x => { const u = x && +x.upd; if (u > t) t = u; });
+  return Math.min(t || 1, now);
+}
+/* Stamps after a restore: an item the backup changed or brought back is stamped at the
+   BACKUP'S time, so an edit made anywhere after the backup still wins and the backup beats
+   what is older. Stamping them "now" (v253) meant a backup restored on a new phone rolled
+   back every later edit on every phone. An item the restore left as it was keeps its stamp.
+   An item this phone had deleted since the backup is stamped just past that delete, and the
+   record dropped: restoring it is the newer act, here. */
+/* `stamps` is the backup's own `_stamps` (its listAt/listDel at export, v254+): an item is
+   restored at the time IT last changed, which is older than the file — a phone that had not
+   pulled exports stale items under a fresh `_at`, and that time beat an edit made elsewhere in
+   between (review 5). The file's time is only for a backup without stamps.
+   A delete record this phone holds for a restored item is overridden, whichever phone made
+   it: restoring is the person's explicit act, and the alternative is a restore that undoes
+   itself on the next pull. So a restore brings back what was deleted since — on every phone. */
+function listRestored(before, at0, stamps) {
+  const at = listMeta('dp.listAt'), del = listMeta('dp.listDel');
+  const sa = stamps && stamps.at && typeof stamps.at === 'object' ? stamps.at : {}, sd = stamps && stamps.del && typeof stamps.del === 'object' ? stamps.del : {};
+  Object.keys(before).forEach(key => {
+    const d = del[key] || {}, a = {}, was = at[key] || {}, own = sa[key] && typeof sa[key] === 'object' ? sa[key] : {};
+    const items = listItemsOf(localStorage.getItem('dp.' + key));
+    items.forEach((v, id) => {
+      if (before[key].get(id) === v && was[id]) { a[id] = was[id]; return; }
+      const t = +own[id] || at0;
+      a[id] = d[id] ? Math.max(t, d[id] + 1) : t; delete d[id];
+    });
+    // the backup's own delete records: an item deleted on the old phone must not come back from a
+    // Sheet that never saw the delete
+    const od = sd[key] && typeof sd[key] === 'object' ? sd[key] : {};
+    Object.keys(od).forEach(id => { if (!items.has(id) && +od[id] > (d[id] || 0)) d[id] = +od[id]; });
+    at[key] = a; del[key] = d;
+  });
+  if (before.plans) planPartsRestored(before.plans, at, del, at0);   // at the backup's time, as above
+  listMetaSave(at, del);
+}
+/* The same inside each plan. A plan the restore brings back whole has its new whole-plan stamp,
+   which stands for all its parts (planSide). In a plan that was here, a checklist item the
+   restore brings back is stamped now and its delete record goes; every other part loses its
+   stamp, since that was for the version just replaced. */
+function planPartsRestored(before, at, del, now) {
+  const PI = {}, PD = {}, PF = {}, oldDel = objOf(del.planItems);
+  listItemsOf(localStorage.getItem('dp.plans')).forEach((s, pid) => {
+    if (!before.has(pid)) return;
+    const had = idJSON(planItemsOf(safeParse(before.get(pid), null))), a = {}, d = Object.assign({}, objOf(oldDel[pid]));
+    PF[pid] = 0;
+    idJSON(planItemsOf(safeParse(s, null))).forEach((v, id) => { if (!had.has(id)) { a[id] = now; delete d[id]; } });
+    if (Object.keys(a).length) PI[pid] = a;
+    if (Object.keys(d).length) PD[pid] = d;
+  });
+  at.planItems = PI; del.planItems = PD; at.planFields = PF;
+}
+/* The same for gym days (dp.gymAt): a tick or a log the restore brings back (not there before)
+   is stamped now, so the other phone's older un-tick does not take it away again; every other
+   stamp goes, since it was for the version just replaced, and a newer change on the other
+   phone then still wins. */
+/* Stamped at the backup's time (`at0`), not now — the same rule as listRestored: an edit made
+   anywhere after the backup still wins over what the restore brought back. */
+function gymRestored(before, at0) {
+  const at = {}, g = objOf(DB.gym()), now = +at0 || Date.now();
+  Object.keys(g).forEach(d => GYM_PARTS.forEach(f => {
+    const v = objOf(objOf(g[d])[f]), was = objOf(objOf(objOf(before)[d])[f]);
+    Object.keys(v).forEach(k => { if (v[k] && !was[k]) { const s = at[d] = objOf(at[d]); (s[f] = objOf(s[f]))[k] = now; } });
+  }));
+  safeSet('dp.gymAt', JSON.stringify(at));
 }
 /* `after(restoredAnything)` lets a caller react to the OUTCOME — onboarding uses it to skip
    itself only when a restore really happened. It fires false on a bad file, a refused
@@ -7820,13 +9158,30 @@ function importData(file, after) {
       // report-success-on-failure bug fixed for the SAVE paths in v223/v224, but on the
       // RESTORE path, where it matters more.
       let failed = 0, wrote = 0;
+      // Sample rows first: the restore replaces the sections it names, and the seeded rows in the
+      // sections it does not name would otherwise stay, unmarked, and go into the next backup.
+      clearSampleData();
+      const listsBefore = listIds(check.keys), gymBefore = check.keys.includes('gym') ? DB.gym() : null;
       check.keys.forEach(k => { if (safeSet('dp.' + k, JSON.stringify(d[k])) === false) failed++; else wrote++; });
+      listRestored(listsBefore, backupTime(d._at, d.entries, d.timelog), d._stamps);
+      if (gymBefore) gymRestored(gymBefore, backupTime(d._at, d.entries, d.timelog));
+      // This install's sample markers point at rows the restore has just replaced; left in place,
+      // "Clear sample" would delete restored REAL rows on those dates.
+      localStorage.removeItem('dp.sampleMeta');
+      // This phone's data is now as old as the backup: the pull below compares dp.touched with the
+      // Sheet's to decide whose settings-like stores win, and a fresh phone's 0 let an older Sheet
+      // overwrite a restored custom habit list.
+      safeSet('dp.touched', String(backupTime(d._at, d.entries, d.timelog)));
       reloadCfg();
-      refreshStreak(); setupReminders(); pushState(true); show('dash');
+      /* No pushState(true) here. Pushing the restored file stamped it newer than every other
+         phone, and the Sheet replaces its whole state on a push, so restoring last week's
+         backup on one phone wiped this week's notes, tasks and articles from the others.
+         With a Sheet set up, pull first: the normal merge then decides what is newer. */
+      refreshStreak(); setupReminders(); if (DB.settings().syncUrl) pullState(); show('dash');
       if (!wrote) toast(`Nothing was restored — all ${failed} section(s) failed to write. Free up storage and try again.`, true);
       else if (failed) toast(`Restored ${wrote} section(s); ${failed} could not be written — free up storage and import again`, true);
       else if (!nMedia) toast('Backup restored');
-      done(wrote > 0);
+      done(wrote > 0 && !failed);   // a partial restore is not a restore: onboarding stays for another try
       // Pictures go after the sections, and report separately: they are big, slow on a cheap
       // phone, and the one part most likely to hit a full disk.
       if (nMedia && wrote) {
@@ -7898,7 +9253,7 @@ function setupReminders() {
   reminderTimeouts.forEach(clearTimeout); reminderTimeouts = [];
   const rems = DB.reminders().filter(r => r.enabled && r.time);
   const todaysEvents = DB.events().filter(x => x.date === todayStr() && x.time);
-  if (!rems.length && !todaysEvents.length) return;
+  if (!rems.length && !todaysEvents.length) { clearNativeReminderAlarms(); return; }
   // 1) Polling backup every 10s — self-heals a missed/late tick (`true` = due & unacknowledged).
   reminderInterval = setInterval(() => checkReminders(true), 10000);
   // 2) Precise per-reminder timer to the exact next occurrence today. A setTimeout aimed at the
@@ -8218,6 +9573,7 @@ function clearSampleData() {
   safeSet('dp.pomohist', JSON.stringify(ph));
   if (meta.timelog && meta.timelog.length) {
     const ids = new Set(meta.timelog);
+    timelogForget([...ids]);   // synced to the other phone too: without this they came back from it
     safeSet('dp.timelog', JSON.stringify(safeParse(localStorage.getItem('dp.timelog'), []).filter(s => !ids.has(s.id))));
   }
   localStorage.removeItem('dp.sampleMeta');
@@ -8253,6 +9609,23 @@ function fullScreenPlugin() { return (window.Capacitor && window.Capacitor.Plugi
 // Each reminder/event carries mode 'alarm' (loud full-screen takeover) or 'notify' (plain heads-up).
 // Alarm-mode → the native FullScreenAlarm plugin (rings over the lock screen). Notify-mode, and
 // everything when the full-screen plugin is absent, → ordinary LocalNotifications.
+/* Nothing left to remind about — the last reminder deleted, Delete everything, a restore with
+   none. The early return in setupReminders skipped scheduleNativeAlarms, so up to 7 days of
+   already-scheduled alarms kept ringing. checkPermissions, not requestPermissions: someone with
+   no reminders must never be asked for notification permission because of them. */
+async function clearNativeReminderAlarms() {
+  if (!nativeShell()) return;
+  try {
+    const LN = window.Capacitor.Plugins.LocalNotifications, FS = fullScreenPlugin();
+    const perm = LN && LN.checkPermissions ? await LN.checkPermissions() : null;
+    if (perm && perm.display === 'granted') {
+      const pending = await LN.getPending();
+      const mine = (pending.notifications || []).filter(n => n.id < 700 && n.id !== 399);
+      if (mine.length) await LN.cancel({ notifications: mine.map(n => ({ id: n.id })) });
+    }
+    if (FS) await FS.schedule({ alarms: [] });
+  } catch (e) {}
+}
 async function scheduleNativeAlarms() {
   if (!nativeShell()) return false;
   const LN = window.Capacitor.Plugins.LocalNotifications;
@@ -8646,7 +10019,7 @@ const GOAL_METRICS = [
 function goalMetric(k) { return GOAL_METRICS.find(m => m.k === k) || null; }
 
 function DBgoals() { const g = safeParse(localStorage.getItem('dp.goals'), null); return Array.isArray(g) ? g : []; }
-function saveGoals(g) { const ok = safeSet('dp.goals', JSON.stringify(g)); pushState(); return ok; }
+function saveGoals(g) { const ok = listSave('dp.goals', g); pushState(); return ok; }
 
 /* Shared context so nine measures do not each re-read the store. */
 function goalCtx() {
@@ -10460,9 +11833,7 @@ async function setupTimerNotif() {
     ] });
     LN.addListener('localNotificationActionPerformed', (e) => {
       const a = e.actionId;
-      if (a === 'dp_stop') { const r = runningSeg(); if (r) startAct(r.act); localStorage.removeItem('dp.pausedAct'); }
-      else if (a === 'dp_pause') { const r = runningSeg(); if (r) { localStorage.setItem('dp.pausedAct', r.act); startAct(r.act); } }
-      else if (a === 'dp_resume') { const pa = localStorage.getItem('dp.pausedAct'); localStorage.removeItem('dp.pausedAct'); if (pa) startAct(pa); }
+      if (a === 'dp_stop' || a === 'dp_pause' || a === 'dp_resume') timerAction(a.slice(3));
       refreshTimerNotif();
       if (document.getElementById('s-time').classList.contains('on')) renderTime();
     });
@@ -10536,19 +11907,22 @@ async function refreshTimerNotif() {
    moment we are alive again, so a Pause from the lock screen is not silently lost. */
 async function drainTimerAction() {
   const T = timerPlugin();
-  if (!T || typeof T.consumeAction !== 'function') return;
-  let a = '';
-  try { a = (await T.consumeAction()).action || ''; } catch (e) { return; }
-  if (!a) return;
-  const r = runningSeg();
-  if (a === 'stop') { if (r) startAct(r.act); localStorage.removeItem('dp.pausedAct'); }
-  else if (a === 'pause') { if (r) { localStorage.setItem('dp.pausedAct', r.act); startAct(r.act); } }
-  else if (a === 'resume') { const pa = localStorage.getItem('dp.pausedAct');
-    localStorage.removeItem('dp.pausedAct'); if (pa) startAct(pa); }
+  if (!T) return;
+  // Native build 119+ keeps every tap with its time; older builds kept only the last tap, untimed.
+  let list = [];
+  try {
+    if (typeof T.consumeActions === 'function') list = ((await T.consumeActions()).actions || []).filter(x => x && x.action);
+    else if (typeof T.consumeAction === 'function') { const a = (await T.consumeAction()).action || ''; if (a) list = [{ action: a }]; }
+  } catch (e) { return; }
+  if (!list.length) return;
+  list.sort((x, y) => (+x.at || 0) - (+y.at || 0)).forEach(x => timerAction(x.action, +x.at || 0));
   refreshTimerNotif();
   try { if (document.getElementById('s-time').classList.contains('on')) renderTime(); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) drainTimerAction(); });
+// ...and at launch: after a cold start the startup notification refresh showed "running" again,
+// undoing a Stop tapped while the app was closed, and the stale Stop then hit a later timer.
+drainTimerAction();
 
 /* ---------- 2-day inactivity nudge (native shell, fully offline) ----------
    Pre-schedules one "we miss you" notification for (last active day + 2 days)
@@ -11226,13 +12600,13 @@ function gapSkipped(dateStr, a) { return !!gapSkips()[dateStr + '|' + a]; }
 function gapIsWeekend(ds) { const d = new Date(ds + 'T00:00:00').getDay(); return d === 0 || d === 6; }
 /* A gap that runs to the end of the day ends at midnight, and fmtClock renders that as
    "00:00" — which reads as the START of the day. */
-function gapClock(ms, dayStart) { return ms - dayStart >= 86400000 ? '24:00' : fmtClock(ms); }
+function gapClock(ms, dayStart) { return ms >= dayEndMs(todayStr(new Date(dayStart))) ? '24:00' : fmtClock(ms); }
 
 /* Untracked stretches of a day, as absolute ms ranges. Never anything in the future:
    "you didn't track 20:00–24:00" at lunchtime is not missing data. */
 function gapsRaw(dateStr) {
-  const d0 = new Date(dateStr + 'T00:00:00').getTime();
-  const cap = Math.min(d0 + 86400000, Date.now());
+  const d0 = dayStartMs(dateStr);
+  const cap = Math.min(dayEndMs(dateStr), Date.now());
   if (cap <= d0) return [];
   const out = []; let cur = d0;
   segsForDay(dateStr).slice().sort((x, y) => x.a - y.a).forEach(({ a, b }) => {
@@ -11257,7 +12631,7 @@ function gapModel(dateStr) {
   const log = DB.timelog().filter(s => s.end != null);   // a running block has no settled span
   for (let i = 1; i <= GAP_LOOKBACK; i++) {
     const ds = addDays(dateStr, -i);
-    const b0 = new Date(ds + 'T00:00:00').getTime(), b1 = b0 + 86400000;
+    const b0 = dayStartMs(ds), b1 = dayEndMs(ds);
     const targets = gapIsWeekend(ds) === wantWeekend ? [all, same] : [all];
     log.forEach(s => {
       const a = Math.max(s.start, b0), b = Math.min(s.end, b1);
@@ -11316,7 +12690,7 @@ function gapHistoryDays(dateStr) {
   const days = {};
   for (let i = 1; i <= GAP_LOOKBACK; i++) {
     const ds = addDays(dateStr, -i);
-    const b0 = new Date(ds + 'T00:00:00').getTime(), b1 = b0 + 86400000;
+    const b0 = dayStartMs(ds), b1 = dayEndMs(ds);
     if (log.some(s => s.end > b0 && s.start < b1)) days[ds] = 1;
   }
   return Object.keys(days).length;
@@ -11370,7 +12744,9 @@ function gapFill(dateStr, a, b, actId) {
   const log = DB.timelog();
   let id = 'ts' + a, n = 0;
   while (log.some(s => s.id === id)) id = 'ts' + a + '-' + (++n);
-  log.push({ id, act: actId, start: a, end: b, upd: Date.now() });
+  const blk = { id, act: actId, start: a, end: b, upd: Date.now() };
+  if (actId.indexOf(PJ_ACT) === 0) blk.pid = actId.slice(PJ_ACT.length);   // counts toward the project
+  log.push(blk);
   DB.saveTimelog(log);
   gapOpen = null;
   renderTime();
@@ -11437,7 +12813,8 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('click', (ev) => {
   const set = ev.target.closest('[data-gap-set]');
-  if (set) { const [a, b, actId] = set.dataset.gapSet.split(':'); gapFill(ttDate, +a, +b, actId); return; }
+  // the activity id can itself hold a ':' (a project is 'pj:<id>') — keep everything after the second
+  if (set) { const [a, b, ...rest] = set.dataset.gapSet.split(':'); gapFill(ttDate, +a, +b, rest.join(':')); return; }
   const other = ev.target.closest('[data-gap-other]');
   if (other) { gapOpen = gapOpen === other.dataset.gapOther ? null : other.dataset.gapOther; renderTime(); return; }
   const sk = ev.target.closest('[data-gap-skip]');
@@ -11505,11 +12882,11 @@ function finCat(id) {
 
 /* ---- stores ---- */
 function finAccts() { const v = safeParse(localStorage.getItem('dp.finaccts'), []); return Array.isArray(v) ? v : []; }
-function finSaveAccts(a) { const ok = safeSet('dp.finaccts', JSON.stringify(a)); pushState(); return ok; }
+function finSaveAccts(a) { const ok = listSave('dp.finaccts', a); pushState(); return ok; }
 function finTx() { const v = safeParse(localStorage.getItem('dp.fintx'), []); return Array.isArray(v) ? v : []; }
-function finSaveTx(t) { const ok = safeSet('dp.fintx', JSON.stringify(t)); pushState(); return ok; }
+function finSaveTx(t) { const ok = listSave('dp.fintx', t); pushState(); return ok; }
 function finMarks() { const v = safeParse(localStorage.getItem('dp.finmarks'), []); return Array.isArray(v) ? v : []; }
-function finSaveMarks(m) { const ok = safeSet('dp.finmarks', JSON.stringify(m)); pushState(); return ok; }
+function finSaveMarks(m) { const ok = listSave('dp.finmarks', m); pushState(); return ok; }
 function finBudgets() { return safeParse(localStorage.getItem('dp.finbudget'), {}) || {}; }
 function finSaveBudgets(b) { const ok = safeSet('dp.finbudget', JSON.stringify(b)); pushState(); return ok; }
 function finSet() {
@@ -13164,6 +14541,8 @@ const NAV_DEF = [
   // lifetime trophy case has nothing to do with the Range picker the other tabs share.
   { k: 'awards',   ico: 'star',     label: 'Awards', adv: true, blurb: 'A trophy case worked out from your own log.' },
   { k: 'write',    ico: 'pencil',   label: 'Write', adv: true, blurb: 'A distraction-free writing space.' },
+  // Not advanced: keeping memories is the reason many people open a journal at all (v254).
+  { k: 'memories', ico: 'image',    label: 'Memories', blurb: 'A page for each moment: the story, people, place, photos and videos.' },
   { k: 'search',   ico: 'search',   label: 'Search', adv: true, blurb: 'Search everything you have written.' },
   { k: 'history',  ico: 'history',  label: 'History', adv: true, blurb: 'Every day you have logged, in one list.' },
   { k: 'settings', ico: 'settings', label: 'Settings' },
@@ -13358,6 +14737,8 @@ function handleBack() {
   const cur = ((document.querySelector('.screen.on') || {}).id || 's-today').replace('s-', '');
   // 2) step back within a screen's sub-view first (mirror the on-screen "← back" buttons)
   if (cur === 'write' && curDoc) { curDoc = null; renderWrite(); return; }
+  if (cur === 'memories' && _memImport && !_memImport.running) { _memImport = null; renderMemories(); return; }
+  if (cur === 'memories' && curMem) { if (memEdit) { memEdit = false; memLinkOpen = false; } else curMem = null; renderMemories(); window.scrollTo(0, 0); return; }
   if (cur === 'plans' && curPlan) { curPlan = null; renderPlans(); return; }
   if (cur === 'gym' && gymView === 'day') { gymView = 'home'; renderGym(); return; }
   if (cur === 'custom' && customPage) { customPage = null; renderCustom(); return; }
@@ -13432,7 +14813,7 @@ function renderMore() {
 }
 
 /* ---------- Navigation ---------- */
-const RENDER = { awards: renderAwards, projects: renderProjects, money: renderMoney, ask: renderAsk, today: openToday, time: openTime, tasks: renderTasks, notes: renderNotes, plans: renderPlans, focus: renderFocus, waves: renderWaves, gym: openGym, habits: renderHabits, dash: renderDash, cal: renderCal, write: renderWrite, history: renderHistory, settings: renderSettings, custom: renderCustom, more: renderMore, search: renderSearch };
+const RENDER = { awards: renderAwards, projects: renderProjects, money: renderMoney, ask: renderAsk, today: openToday, time: openTime, tasks: renderTasks, notes: renderNotes, plans: renderPlans, focus: renderFocus, waves: renderWaves, gym: openGym, habits: renderHabits, dash: renderDash, cal: renderCal, write: renderWrite, memories: renderMemories, history: renderHistory, settings: renderSettings, custom: renderCustom, more: renderMore, search: renderSearch };
 function show(name) {
   // Leaving Settings abandons a half-finished delete. An in-progress irreversible action
   // must never survive navigating away and come back still armed.
@@ -13479,6 +14860,7 @@ function navigateTo(name) {
   if (name === 'plans') curPlan = null;                     // Plans opens the list
   if (name === 'cal') { calSel = todayStr(); calMonth = calSel.slice(0, 7); }
   if (name === 'write') curDoc = null;                      // Write opens the article list
+  if (name === 'memories') { curMem = null; memEdit = false; memLinkOpen = false; }   // Memories opens the timeline
   if (name === 'history') histDay = null;                   // History opens the list of days
   _editFromHist = null; _dayFrom = null;
   /* Picking Settings — from the menu, a pinned tab or More — opens its HOME, not whichever
@@ -13557,6 +14939,11 @@ const ICONS = {
   x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   chevL:'<path d="m15 18-6-6 6-6"/>',
   chevR:'<path d="m9 18 6-6-6-6"/>',
+  video:'<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m22 8-6 4 6 4V8Z"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  pin:'<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  users:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  tag:'<path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><path d="M7 7h.01"/>',
   hardDrive:'<path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/><path d="M6 16h.01"/><path d="M10 16h.01"/>',
 };
 // section id → icon, and default-habit key → icon (custom items keep their emoji)
@@ -13618,12 +15005,15 @@ let obRestore = false;   // the welcome-back panel is open instead of the step
 function syncLinkRestore(raw, onOutcome) {
   if (!/^https:\/\/script\.google(usercontent)?\.com\/.+\/exec/.test(raw || '')) { onOutcome('bad-url', 0); return; }
   const st = DB.settings(); st.syncUrl = raw; DB.saveSettings(st);
-  pullState(ok => {
+  pullState((ok, why) => {
     const days = ok ? contentDates().length : 0;
     if (ok && days) return onOutcome('restored', days);
     if (ok) return onOutcome('empty', 0);
+    // A link that did not answer in time is not a dead link: Apps Script can take a while to
+    // wake. Keep it, so a second tap retries; a link that did not load or made no sense goes.
+    if (why === 'timeout') return onOutcome('timeout', 0);
     const s2 = DB.settings(); s2.syncUrl = ''; DB.saveSettings(s2);
-    onOutcome('unreachable', 0);
+    onOutcome(why === 'unreadable' ? 'unreadable' : 'unreachable', 0);
   });
 }
 
@@ -13755,6 +15145,8 @@ document.addEventListener('click', (ev) => {
       if (status === 'restored') obFinishRestore(`Welcome back — ${days} day${days === 1 ? '' : 's'} restored ✅`);
       else if (status === 'empty') toast('Connected, but the sheet has no data to restore yet', true);
       else if (status === 'bad-url') toast('That does not look like a sync link — it ends in /exec', true);
+      else if (status === 'unreadable') toast('That sheet answered, but its copy could not be read. Update the script in it (see the setup page) and try again.', true);
+      else if (status === 'timeout') toast('Your sheet did not answer in time. Wait a moment and tap again.', true);
       else toast('Could not reach that link — check it and try again', true);
     });
     return;

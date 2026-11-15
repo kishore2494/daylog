@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v258';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v259';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -314,7 +314,8 @@ function savedToast(ok, msg) {
    them now compares it with what is stored and records beside it when each item last changed
    (dp.listAt) and when each was deleted (dp.listDel), per list, by id. The pull (mergeList)
    then merges item by item. Recorded at save time, so no screen has to remember to do it. */
-const LIST_SYNC = ['tasks', 'notes', 'plans', 'projects', 'reminders', 'exercises', 'timeacts', 'events', 'docs', 'timebox', 'goals', 'finaccts', 'fintx', 'finmarks'];
+const LIST_SYNC = ['tasks', 'notes', 'plans', 'projects', 'reminders', 'exercises', 'timeacts', 'events', 'docs', 'timebox', 'goals', 'finaccts', 'fintx', 'finmarks',
+  'meals', 'meallib', 'mealshop'];   // Meals: the plan, your meals, the shopping list (see the Meals block)
 const LIST_DEL_KEEP = 90 * 864e5;   // long enough to reach every phone that syncs at all
 // The feedback box keeps its draft: Back or a tab switch used to wipe a long message.
 document.addEventListener('input', (ev) => { if (ev.target.id === 'fb-text') { try { localStorage.setItem('dp.fbDraft', ev.target.value.slice(0, 5000)); } catch (e) {} } });
@@ -724,7 +725,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
    Deliberately conservative: a lone zero on an auto-mirrored counter is not content, and an
    all-false habits map is not content — but a SKIP (0) is, because choosing to skip is a
    choice you tapped. */
-const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample', 'habitsAt', 'autoAt'];
+const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample', 'habitsAt', 'autoAt', 'lift'];   // lift: a Lift tick or a dismissed card is not a log
 function entryHasContent(en) {
   if (!en) return false;
   for (const k of Object.keys(en)) {
@@ -989,6 +990,7 @@ function pushState(now) {
       projectnames: safeParse(localStorage.getItem('dp.pjnames'), {}),
       finaccts: finAccts(), fintx: finTx(), finmarks: finMarks(),
       finbudget: finBudgets(), fincats: safeParse(localStorage.getItem('dp.fincats'), []), finset: finSet(),
+      meals: mealPlan(), meallib: mealLib(), mealshop: mealShop(),
       gapskip: safeParse(localStorage.getItem('dp.gapskip'), {}),
       awards: safeParse(localStorage.getItem('dp.awards'), {}),
       timelogDel: timelogDels(), listAt: listMeta('dp.listAt'), listDel: listMeta('dp.listDel'), gymAt: listMeta('dp.gymAt') };
@@ -1448,12 +1450,18 @@ function glanceSource(key) {
   if (key === 'deepWorkHours' && trackedInfo.work && has && +v === +trackedInfo.work) return 'from Time tracker';
   return has ? 'you entered · tap to change' : 'tap to add';
 }
+/* "7h24m" with the units set small, the way a stat reads on a watch face. Numbers only, so
+   it is safe as innerHTML. */
+function glanceValHTML(v) {
+  if (v === '' || v == null) return '—';
+  return String(fmtMin(Math.round(+v * 60))).replace(/(\d+)([hm])/g, '$1<small>$2</small>').replace(/<\/small>(?=\d)/, '</small> ');
+}
 function glanceTileHTML(f) {
   const v = draft[f.key], has = v !== '' && v != null;
   const ico = f.bedwake ? 'moon' : f.key === 'deepWorkHours' ? 'target' : 'clock';
   return `<button type="button" class="gl-tile${_glanceOpen === f.key ? ' on' : ''}${has ? '' : ' empty'}" data-gl="${f.key}" aria-expanded="${_glanceOpen === f.key}">
     <span class="gl-l">${icon(ico, 15)}${escapeHtml(f.label)}${f.req && !has ? ' <span class="req">*</span>' : ''}</span>
-    <span class="gl-v" data-gl-v="${f.key}">${has ? fmtMin(Math.round(+v * 60)) : '—'}</span>
+    <span class="gl-v" data-gl-v="${f.key}">${glanceValHTML(v)}</span>
     <span class="gl-s">${glanceSource(f.key)}</span></button>`;
 }
 document.addEventListener('click', (ev) => {
@@ -1465,8 +1473,8 @@ document.addEventListener('click', (ev) => {
 ['input', 'change'].forEach(type => document.addEventListener(type, (ev) => {
   const k = ev.target.dataset && (ev.target.dataset.bed || ev.target.dataset.wake || ev.target.dataset.durH || ev.target.dataset.durM);
   if (!k) return;
-  setTimeout(() => { const el = document.querySelector(`[data-gl-v="${k}"]`); const v = draft[k];
-    if (el) el.textContent = v !== '' && v != null ? fmtMin(Math.round(+v * 60)) : '—'; }, 0);
+  setTimeout(() => { const el = document.querySelector(`[data-gl-v="${k}"]`);
+    if (el) el.innerHTML = glanceValHTML(draft[k]); }, 0);
 }));
 function bedwakeField(f) {
   const dur = draft[f.key]; const h = dur !== '' && dur != null ? Math.floor(dur) + 'h ' + Math.round((dur - Math.floor(dur)) * 60) + 'm' : '';
@@ -1519,8 +1527,11 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w28',
+  v: 'w29',
   items: [
+    '🌱 <b>Lift, for heavy days</b> — log a low mood and a gentle card offers a few small things: a one-minute guided breath, a 5-4-3-2-1 grounding exercise, tiny doable actions, your own words from good days, and a place to write it out. It is in the menu any time, for any mood. If the last few days have been heavy, it shows free 24/7 support first (Tele-MANAS, 14416).',
+    '🍽️ <b>Meals</b> — plan breakfast, lunch, dinner and snacks for the week, with everyday ideas built in (idli, poha, dal rice, biryani…). Your plan becomes a shopping list, and the Log gets a Today\'s meals card to tick off what you ate. Turn it on in ☰ Menu ▸ More features.',
+    '\u2728 <b>A fresh look</b> \u2014 the Log opens on one panel: a greeting, your progress ring, and the sleep and deep work your phone already counted. On this day is a strip you swipe, the mood grid is a colour field, ticks pop and the tab bar floats. Stats and Habits got the same care, in all five styles.',
     '🌅 <b>A cleaner Log</b> — the date is a small pill you tap to change day, and sleep and deep work are two big figures that say where they came from. Tap one only if you want to correct it.',
     '❤️ <b>Truer health numbers</b> (with Play update 120) — screen time now counts every screen of an app and leaves out the home screen, and yesterday is re-read in full instead of keeping the total from your last sync. No sleep tracker? Daylog estimates sleep from the longest stretch your phone sat unused overnight, and distance from your steps, both clearly marked.',
     '⏰ <b>Full-screen alarms</b> — the Fix button now opens the right page (Full screen notifications), so the warning goes away once you turn it on. 🧠 The Deep log has a "Show on the Log screen" switch in Customize ▸ Deep log.',
@@ -1668,30 +1679,33 @@ function throwbackHTML() {
     { d: addDays(logDate, -365), label: 'A year ago' },
   ];
   // A day with only a photo counts too: a picture from a year ago is the best "on this day".
-  const hits = marks.filter(m => e[m.d] || mediaDayCount(m.d).p).slice(0, 2);
+  const hits = marks.filter(m => e[m.d] || mediaDayCount(m.d).p);
   if (!hits.length) return '';
-  const rows = hits.map(m => {
+  /* A strip of small cards you swipe through, each tinted by that day's mood, rather than a
+     tall card of paragraphs: the past is a glance on the Log, and a tap opens the whole day. */
+  const has = v => v != null && v !== '';
+  const cards = hits.map(m => {
     const en = e[m.d] || {};
-    const pics = mediaList('log', m.d).filter(r => r.kind === 'photo').slice(0, 3);
-    const bits = [];
-    if (en.mood != null) bits.push(`mood <b>${en.mood}</b>`);
-    if (en.energy != null) bits.push(`energy <b>${en.energy}</b>`);
-    if (en.sleepHours != null) bits.push(`<b>${en.sleepHours}h</b> sleep`);
-    const doneN = en.habits ? Object.keys(en.habits).filter(k => en.habits[k] === true).length : 0;
-    if (doneN) bits.push(`<b>${doneN}</b> habit${doneN > 1 ? 's' : ''}`);
-    const jr = (en.journal || '').trim().replace(/\s+/g, ' ');
-    const quote = jr ? `<div class="otd-quote">“${escapeHtml(jr.slice(0, 140))}${jr.length > 140 ? '…' : ''}”</div>` : '';
-    return `<div class="otd-row" data-throwback="${m.d}">
-      <div class="otd-when">${m.label}<span class="hint"> · ${prettyDate(m.d)}</span></div>
-      ${bits.length ? `<div class="otd-stats">${bits.join(' · ')}</div>` : ''}
-      ${quote}
-      ${pics.length ? `<div class="otd-pics">${pics.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(prettyDate(m.d))}"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>` : ''}
+    const pic = mediaList('log', m.d).filter(r => r.kind === 'photo')[0];
+    const mc = has(en.mood) ? moodColor(+en.mood) : null;
+    const nums = [];
+    if (has(en.mood)) nums.push(`<span class="otd-n"><b>${escapeHtml(String(en.mood))}</b>mood</span>`);
+    if (has(en.energy)) nums.push(`<span class="otd-n"><b>${escapeHtml(String(en.energy))}</b>energy</span>`);
+    if (nums.length < 2 && has(en.sleepHours)) nums.push(`<span class="otd-n"><b>${escapeHtml(String(en.sleepHours))}h</b>sleep</span>`);
+    const jr = (en.journal || en.wentWell || en.win || '').trim().replace(/\s+/g, ' ');
+    return `<div class="otd-c${pic ? ' has-pic' : ''}"${mc ? ` style="--oc:${mc}"` : ''}>
+      <button type="button" class="otd-open" data-throwback="${m.d}">
+        <span class="otd-when">${m.label}</span>
+        <span class="otd-date">${escapeHtml(prettyDate(m.d))}</span>
+        ${nums.length ? `<span class="otd-nums">${nums.join('')}</span>` : ''}
+        ${jr ? `<span class="otd-q">“${escapeHtml(jr.slice(0, 160))}”</span>` : ''}
+      </button>
+      ${pic ? `<button type="button" class="mthumb otd-pic" data-mview="${pic.id}" aria-label="Photo from ${escapeHtml(prettyDate(m.d))}"><img src="${mediaUrl(pic, 't')}" alt="" loading="lazy" decoding="async"></button>` : ''}
     </div>`;
   }).join('');
-  return `<div class="card otd-card">
-    <h2 class="h2-icon">${hicon('history')}<span>On this day</span>
-      <span class="hint" style="margin-left:auto"><a href="#" id="otd-hide">hide</a></span></h2>
-    ${rows}
+  return `<div class="otd-strip-wrap${hits.length === 1 ? ' otd-one' : ''}">
+    <div class="otd-head"><span class="otd-title">${icon('history', 15)}On this day</span><a href="#" id="otd-hide">hide</a></div>
+    <div class="otd-strip">${cards}</div>
   </div>`;
 }
 document.addEventListener('click', (ev) => {
@@ -1809,7 +1823,9 @@ document.addEventListener('click', (ev) => {
     // re-render the card so the word chip's highlight matches the journal
     const card = wd.closest('.mm-card');
     if (card) { const tmp = document.createElement('div'); tmp.innerHTML = moodMeterHTML();
-      if (tmp.firstElementChild) card.replaceWith(tmp.firstElementChild); }
+      const nc = tmp.firstElementChild;
+      if (nc) { nc.classList.add('mm-still'); card.replaceWith(nc);    // only the tapped word animates
+        const w = nc.querySelector(`[data-mmword="${wd.dataset.mmword}"]`); if (w) w.classList.add('pop'); } }
     return;
   }
 });
@@ -1820,12 +1836,15 @@ document.addEventListener('click', (ev) => {
    here too, so a section can never be hidden in one place and shown in another. */
 const LOG_SECTIONS_DEF = [
   { id: 'fresh',     label: 'Fresh start',      sub: 'a note on Mondays, 1sts and new years' },
-  { id: 'ring',      label: 'Today ring',       sub: "how much of today you've logged" },
+  { id: 'ring',      label: 'Today ring',       sub: "in the top panel: how much of today you've logged" },
   { id: 'onthisday', label: 'On this day',      sub: 'your entry from a week / month / year ago' },
   { id: 'core',      label: 'Date & main fields', sub: 'mood, energy, sleep, deep work…', lock: true },
   { id: 'moodgrid',  label: 'Mood grid',        sub: 'set mood and energy with one tap' },
+  { id: 'lift',      label: 'Lift on hard days', sub: 'a gentle card when your mood is low' },
   { id: 'tasks',     label: 'Tasks',            sub: "today's task count + quick add" },
   { id: 'checklist', label: 'Daily checklist',  sub: 'your habits' },
+  // Hidden until you have planned a meal (a getter: it is read before Meals' consts exist; mealsAny reads storage only)
+  { id: 'meals',     label: "Today's meals",    sub: 'tick off what you planned, or swap it', get off() { return !mealsAny(); } },
   { id: 'workout',   label: 'Workout',          sub: "link to today's gym log" },
   { id: 'health',    label: 'Health',           sub: 'auto-tracked steps, sleep, screen time' },
   { id: 'reflection',label: 'Reflection',       sub: 'wins, improvements, journal' },
@@ -1974,46 +1993,72 @@ function todayRingHTML() {
   const off = C * (1 - c.pct / 100);
   const full = c.pct >= 100;
   const col = full ? 'var(--good)' : 'var(--accent)';
-  const st = loggedStreak();
-  const past = logDate !== todayStr();   // editing an earlier day: no "today", streak or week lines
-  return `<div class="card ring-card${full ? ' ring-full' : ''}">
-    <svg class="ring" viewBox="0 0 80 80" aria-label="${c.pct}% of today logged">
+  const past = logDate !== todayStr();   // editing an earlier day: "This day", and no streak or week lines
+  // Gradient stroke + a blurred copy underneath for the glow; colours come from CSS (.rg0/.rg1).
+  const arc = cls => `<circle cx="40" cy="40" r="${R}" class="${cls}" stroke="${col}"
+        stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>`;
+  /* Round 2: the ring lives in the Log hero (logHeroHTML), beside the day's numbers. The
+     streak and week lines moved to the hero's foot (logHeroFootHTML); refreshTodayRing keeps
+     both in step. */
+  const head = past ? (full ? 'This day is complete' : 'This day') : (full ? "Today's complete" : 'Today so far');
+  return `<div class="ring-card${full ? ' ring-full' : ''}">
+    <div class="ring-wrap"><svg class="ring" viewBox="0 0 80 80" aria-label="${c.pct}% of ${past ? 'this day' : 'today'} logged">
+      <defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" class="rg0"/><stop offset="1" class="rg1"/></linearGradient>
+        <filter id="ring-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="3"/></filter></defs>
       <circle cx="40" cy="40" r="${R}" class="ring-bg"/>
-      <circle cx="40" cy="40" r="${R}" class="ring-fg" stroke="${col}"
-        stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>
+      ${c.pct > 0 ? arc('ring-glow') : ''}
+      ${arc('ring-fg')}
       <text x="40" y="44" class="ring-txt">${c.pct}%</text>
-    </svg>
+    </svg></div>
     <div class="ring-side">
-      ${past ? `<div class="ring-head">${full ? 'This day is complete' : 'This day'}</div>
-      <div class="hint">${c.done} of ${c.total} logged · ${escapeHtml(prettyDate(logDate))}</div>`
-      : `<div class="ring-head">${full ? "Today's complete" : 'Today so far'}</div>
-      <div class="hint">${c.done} of ${c.total} logged${full ? ' — nice.' : ''}</div>
-      ${st > 1 ? `<div class="ring-streak">${icon('flame', 14)} ${st}-day logging streak</div>` : ''}
-      ${weekLineHTML()}`}
+      <div class="ring-head">${head}</div>
+      <div class="ring-cap"><b>${c.done}</b> of ${c.total} logged${full && !past ? ' — nice.' : ''}</div>
     </div>
   </div>`;
 }
 /* The weekly line. Its job is to remove daily-failure pressure: once the week is banked it
-   says so plainly, so a missed day tomorrow costs nothing. */
-function weekLineHTML() {
+   says so plainly, so a missed day tomorrow costs nothing. `short` is the Log hero's one-liner. */
+function weekLineHTML(short) {
   const w = weekStreak();
   const banked = w.current.ok;
   const need = Math.max(0, w.min - w.current.days);
   const run = w.live;
   const runTxt = run > 1 ? ` · <b>${run}-week streak</b>` : '';
+  if (short) return `<span class="ring-week${banked ? ' ok' : ''}">${banked
+    ? `${icon('check', 13)}Week counted${runTxt}`
+    : `This week ${w.current.days} of 7 · <b>${need} more</b> to count it`}</span>`;
   return `<div class="ring-week${banked ? ' ok' : ''}">${banked
     ? `✓ This week counted — ${w.current.days} of 7 days logged${runTxt}`
     : `This week: ${w.current.days} of 7 · <b>${need} more</b> to count it${runTxt}`}</div>`;
+}
+/* The hero's foot: the logging streak (the top bar's flame badge steps aside while the hero is
+   on screen, so it is said here) and, with the ring, the week line. Today only. */
+function logHeroFootHTML() {
+  if (logDate !== todayStr()) return '';
+  const st = loggedStreak();
+  return (st > 1 ? `<span class="ring-streak lh-streak">${icon('flame', 14)}${st}-day streak</span>` : '')
+    + (logSecHidden('ring') ? '' : weekLineHTML(true));
 }
 
 /* Re-draw the ring in place after any edit, so the dial visibly moves as you fill the form. */
 let _ringWasFull = false;
 function refreshTodayRing() {
+  const foot = document.querySelector('#s-today .lh-foot');
+  if (foot) foot.innerHTML = logHeroFootHTML();
   const card = document.querySelector('.ring-card'); if (!card) return;
   const tmp = document.createElement('div'); tmp.innerHTML = todayRingHTML();
   const next = tmp.firstElementChild; if (!next) return;
-  card.replaceWith(next);
+  // A redraw moves the arc from where it was (no replay of the on-load sweep) and
+  // celebrates only the moment the day becomes complete.
+  const was = (card.querySelector('.ring-fg') || { getAttribute: () => null }).getAttribute('stroke-dashoffset');
   const nowFull = next.classList.contains('ring-full');
+  next.classList.add('ring-live');
+  if (nowFull && !_ringWasFull) next.classList.add('ring-celebrate');
+  card.replaceWith(next);
+  if (was != null) next.querySelectorAll('.ring-fg, .ring-glow').forEach(c => {
+    if (c.getAttribute('stroke-dashoffset') === was) return;
+    c.style.strokeDashoffset = was + 'px'; c.getBoundingClientRect(); c.style.strokeDashoffset = '';
+  });
   if (nowFull && !_ringWasFull) { buzz(28); toast('🎉 Today fully logged'); }
   _ringWasFull = nowFull;
 }
@@ -2262,7 +2307,9 @@ function refreshHabitChip(key) {
   const el = document.querySelector(`[data-habit="${key}"]`); if (!el) return;
   const h = HABITS.find(x => x.key === key); if (!h) return;
   const tmp = document.createElement('div'); tmp.innerHTML = habitChipHTML(h);
-  el.replaceWith(tmp.firstElementChild);
+  const n = tmp.firstElementChild;
+  if (n.classList.contains('on') && !el.classList.contains('on')) n.classList.add('tick');   // tick animation
+  el.replaceWith(n);
 }
 
 /* The Log left open overnight kept yesterday as "Today": the header, the date picker's max and
@@ -2327,34 +2374,33 @@ function renderToday() {
 
   // Each Log card is a named section; the user controls order and visibility
   // (Customize ▸ Log screen sections). Build them as a map, then emit in their order.
+  /* Round 2: the top of the Log is ONE hero panel (logHeroHTML) — greeting, the day picker,
+     the ring and the day's numbers. So `ring` draws nothing in place (it is in the hero
+     whenever it is shown, wherever it sits in the order), and `core` keeps only the fields
+     that are real form fields (1-10 scales, plain numbers) as a card at its own position. */
+  const glOpen = wideNums.find(f => f.key === _glanceOpen);
   const SEC = {
     fresh: () => freshHTML(),
-    ring: () => todayRingHTML(),
+    ring: () => '',
     onthisday: () => `<div id="otd-slot">${throwbackHTML()}</div>`,
-    /* "At a glance" (v258). The card used to open with a full-width date input, then bed/wake
-       time pickers and two hour/minute dropdowns — form controls for numbers the app already
-       works out (Time tracker, phone sleep). Now: the date is a small pill, and sleep and deep
-       work are two big figures that say where they came from; the pickers open only when you
-       tap one to correct it. */
-    core: () => `<div class="card glance">
-      <label class="gl-date">${icon('calendar', 15)}<span>${isToday ? 'Today · ' : ''}${escapeHtml(prettyDate(logDate))}</span><span class="gl-caret">▾</span>
-        <input type="date" id="log-date" value="${logDate}" max="${todayStr()}" aria-label="Change day"></label>
-      ${wideNums.length ? `<div class="gl-tiles">${wideNums.map(glanceTileHTML).join('')}</div>` : ''}
-      ${wideNums.some(f => f.key === _glanceOpen) ? `<div class="gl-edit">${numCell(wideNums.find(f => f.key === _glanceOpen))}</div>` : ''}
-      ${coreScales}
-      ${simpleRows}
-    </div>`,
+    core: () => ((coreScales || simpleRows) ? `<div class="card glance core-more">${coreScales}${simpleRows}</div>` : ''),
     moodgrid: () => moodMeterHTML(),
-    tasks: () => `<div class="card">
-      <h2 class="h2-icon">${hicon('check')}<span>Tasks</span> <span class="hint">${tc.planned ? tc.done + ' of ' + tc.planned + ' done' : 'auto from your Tasks list'}</span></h2>
-      ${tc.planned
-        ? `<div class="task-summary"><div class="ts-cell"><div class="ts-n">${tc.done}</div><div class="ts-l">done</div></div><div class="ts-cell"><div class="ts-n">${tc.planned}</div><div class="ts-l">planned</div></div></div>`
-        : '<div class="hint" style="padding:4px 0 8px">No tasks yet — add one below or on the Tasks tab.</div>'}
+    lift: () => (isToday ? liftSlotHTML() : ''),
+    /* No tasks: one slim "+ Add a task" row that opens up when you tap it, not a big card
+       saying there is nothing here. */
+    tasks: () => (tc.planned ? `<div class="card">
+      <h2 class="h2-icon">${hicon('check')}<span>Tasks</span> <span class="hint">${tc.done + ' of ' + tc.planned + ' done'}</span></h2>
+      <div class="task-summary"><div class="ts-cell"><div class="ts-n">${tc.done}</div><div class="ts-l">done</div></div><div class="ts-cell"><div class="ts-n">${tc.planned}</div><div class="ts-l">planned</div></div></div>
       <div class="task-add">
         <input type="text" id="log-task-input" placeholder="Add a task…" autocomplete="off">
         <button class="btn btn-primary btn-sm" id="log-task-add">Add</button>
       </div>
-    </div>`,
+    </div>` : `<div class="card task-slim">
+      <label class="tsl-row"><span class="tsl-ico" aria-hidden="true">${icon('plus', 16)}</span>
+        <input type="text" id="log-task-input" placeholder="Add a task" autocomplete="off" enterkeyhint="done"></label>
+      <button class="btn btn-primary btn-sm" id="log-task-add">Add</button>
+      <div class="tsl-hint">It goes on your Tasks tab, and today's done / planned count fills itself in.</div>
+    </div>`),
     checklist: () => `<div class="card">
       <h2>Daily checklist <span class="hint">tap what you did</span></h2>
       <div class="habits">${habitChips}</div>
@@ -2364,6 +2410,7 @@ function renderToday() {
       </div>
       <button class="btn btn-ghost btn-sm" id="log-habit-ideas" style="margin-top:8px">✨ Browse habit ideas</button>
     </div>`,
+    meals: () => mealsLogHTML(logDate),
     workout: () => `<div class="card">
       <h2 class="h2-icon">${hicon('dumbbell')}<span>Workout</span> <span class="hint">${(() => { const wd = (DB.entry(logDate) || {}).workoutsDone; return wd ? wd + ' exercise' + (wd > 1 ? 's' : '') + ' logged' : 'not logged yet'; })()}</span></h2>
       <button class="btn btn-primary btn-sm" id="log-open-gym">Log / edit ${logDate === todayStr() ? "today's" : "this day's"} workout →</button>
@@ -2387,6 +2434,8 @@ function renderToday() {
     .join('\n');
 
   document.getElementById('s-today').innerHTML = `
+    ${logHeroHTML(wideNums)}
+    ${glOpen ? `<div class="card gl-edit" data-gl-for="${glOpen.key}">${numCell(glOpen)}</div>` : ''}
     ${whatsNewHTML()}
     ${playNudgeHTML()}
     ${secHTML}
@@ -2397,7 +2446,74 @@ function renderToday() {
     </div>
     <div style="height:14px"></div>
   `;
+  logHeroWatch();
+}
 
+/* Log hero. Round 1 (polish pass) made the greeting and date the page's large title; round 2
+   makes the whole top of the Log ONE panel: the greeting, the day picker as a small chip, the
+   ring with how much is logged, and the day's numbers (sleep, deep work) as tap-to-edit stats,
+   with the streak at its foot. It replaced three cards (ring, the date pill + figures, and
+   the date said twice). While it is on screen the top bar steps aside (no title, no badge,
+   no backdrop); scrolled past it, the bar and its title come back. #screen-title keeps its text.
+   On a past day it says so: "Editing Friday", the chip shows that day, and one tap goes back. */
+function logHeroHTML(tiles) {
+  tiles = tiles || [];
+  const today = todayStr(), isToday = logDate === today;
+  const d = new Date(logDate + 'T12:00:00');
+  let eyebrow, greet;
+  if (isToday) {
+    const h = new Date().getHours();
+    const g = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    const name = ((DB.settings().name || '').trim().split(/\s+/)[0] || '').slice(0, 24);
+    eyebrow = escapeHtml(d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }));
+    greet = `${g}${name ? `,<span class="lh-name"> ${escapeHtml(name)}</span>` : ''}`;
+  } else {
+    const ago = Math.round((new Date(today + 'T12:00:00') - d) / 864e5);
+    const when = ago === 1 ? 'yesterday'
+      : ago > 1 && ago < 7 ? d.toLocaleDateString(undefined, { weekday: 'long' })
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+    eyebrow = 'Past entry' + (ago > 1 ? ` · ${ago} days ago` : '');
+    greet = `Editing <span class="lh-name">${escapeHtml(when)}</span>`;
+  }
+  const ring = todayRingHTML();   // '' when the ring section is hidden
+  const cls = ['lhero', ring ? 'has-ring' : 'no-ring', tiles.length ? 'has-tiles' : 'no-tiles', isToday ? '' : 'lh-past'].filter(Boolean).join(' ');
+  return `<section class="${cls}" aria-label="${isToday ? 'Today' : 'Editing ' + escapeHtml(prettyDate(logDate))}">
+    <div class="lh-in">
+      <div class="lh-head">
+        <div class="lh-date">${eyebrow}</div>
+        <label class="gl-date lh-chip">${icon('calendar', 14)}<span class="lh-chip-t">${isToday ? 'Today' : escapeHtml(prettyDate(logDate))}</span><span class="gl-caret">▾</span>
+          <input type="date" id="log-date" value="${logDate}" max="${today}" aria-label="Change day"></label>
+      </div>
+      <div class="lh-greet" role="heading" aria-level="2">${greet}</div>
+      ${isToday ? '' : `<div class="lh-pastline"><span>Changes save to this day.</span><button type="button" class="lh-back" data-lh-today>Back to today</button></div>`}
+      ${(ring || tiles.length) ? `<div class="lh-body">${ring}${tiles.length ? `<div class="gl-tiles lh-tiles">${tiles.map(glanceTileHTML).join('')}</div>` : ''}</div>` : ''}
+      <div class="lh-foot">${logHeroFootHTML()}</div>
+    </div>
+  </section>`;
+}
+/* "Back to today" from a past day: the same path as picking today in the date chip. */
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest || !ev.target.closest('[data-lh-today]')) return;
+  const ld = document.getElementById('log-date'); if (!ld) return;
+  ld.value = todayStr(); ld.dispatchEvent(new Event('change', { bubbles: true }));
+});
+let _lhObs = null;
+function logHeroWatch() {
+  const root = document.documentElement, hero = document.querySelector('#s-today.on .lhero');
+  if (_lhObs) { _lhObs.disconnect(); _lhObs = null; }
+  // The Log never shows "‹ Menu" (renderNav hides it, but only after this runs): hide it now so
+  // the bar is measured at the height it will have.
+  const nb = document.getElementById('nav-back'); if (nb && hero) nb.hidden = true;
+  const tb = document.querySelector('.topbar'), top = tb ? tb.offsetHeight : 0;
+  const set = on => root.classList.toggle('lh-top', !!on);
+  if (!hero) { set(false); return; }
+  root.style.setProperty('--tb-h', top + 'px');   // the hero slides up under the (now see-through) bar
+  // Assume on screen: show() scrolls to the top right after this, and the observer's first
+  // report (next frame) corrects it when it is not.
+  set(true);
+  if (typeof IntersectionObserver !== 'function') return;
+  _lhObs = new IntersectionObserver(es => set(es[es.length - 1].isIntersecting), { rootMargin: `-${top}px 0px 0px 0px` });
+  _lhObs.observe(hero);
 }
 
 /* delegated handlers for Today screen */
@@ -2458,7 +2574,7 @@ document.addEventListener('click', (ev) => {
     else { draft.habits[k] = true; buzz(18); }
     habitTouch(k);
     const now = hVal(draft, k), on = now === H_DONE, sk = now === H_SKIP;
-    hb.classList.toggle('on', on); hb.classList.toggle('skip', sk);
+    hb.classList.toggle('on', on); hb.classList.toggle('skip', sk); hb.classList.toggle('tick', on);
     const ckEl = hb.querySelector('.check'); if (ckEl) ckEl.textContent = sk ? '⤳' : '✓';
     const h = HABITS.find(x => x.key === k);
     if (h && h.color) hb.setAttribute('style', `box-shadow: inset 4px 0 0 ${h.color}${on ? `; background:${h.color}1f; border-color:${h.color}` : ''}`);
@@ -2473,6 +2589,7 @@ document.addEventListener('input', (ev) => {
 let _autosaveTimer, _pendingSave = null;
 function autosaveDraft() {
   try { refreshTodayRing(); } catch (e) {}
+  try { liftSlotRefresh(); } catch (e) {}
   clearTimeout(_autosaveTimer);
   // Capture the target date + draft object NOW. loadDraft() reassigns the `draft`/`logDate`
   // globals when you switch day or tab, and the deep-clone means this reference stays intact —
@@ -4197,10 +4314,13 @@ function renderHabits() {
     /* One column per week, Monday on top, today outlined. It used to wrap 91 cells into rows
        of whatever fitted (17 on a phone), so no column meant anything and today was lost. */
     const lead = (new Date(days[0] + 'T12:00:00').getDay() + 6) % 7;
+    let run = 0;   // done cells deepen as a run goes on (d1…d4); a skip keeps the run, a miss ends it
     const heat = '<div class="cell pad"></div>'.repeat(lead) + days.map(d => {
       const v = hVal(e[d], h.key);
+      run = v === H_DONE ? run + 1 : v === H_SKIP ? run : 0;
+      const lv = v === H_DONE ? ` d${run >= 7 ? 4 : run >= 4 ? 3 : run >= 2 ? 2 : 1}` : '';
       const bg = v === H_DONE ? 'var(--good)' : v === H_SKIP ? '#a9b0c9' : 'var(--bg-input)';
-      return `<div class="cell${d === todayStr() ? ' today' : ''}" title="${d}${v === H_SKIP ? ' · skipped' : v === H_DONE ? ' · done' : ''}" style="background:${bg}"></div>`;
+      return `<div class="cell${lv}${v === H_SKIP ? ' sk' : ''}${d === todayStr() ? ' today' : ''}" title="${d}${v === H_SKIP ? ' · skipped' : v === H_DONE ? ' · done' : ''}" style="background:${bg}"></div>`;
     }).join('');
     return `<div class="card">
       <div class="hab-head"><h2>${h.emoji} ${escapeHtml(h.label)}</h2>${habTodayBtnHTML(h, e[todayStr()])}</div>
@@ -5528,6 +5648,12 @@ function runSearch(q) {
   const evRows = DB.events().filter(x => hit(x.label)).map(x =>
     `<div class="sr-row" data-sr="event" data-d="${x.date}"><span class="sr-when">${x.date}${x.time ? ' ' + x.time : ''}</span><span class="sr-snip">${snippet(x.label, q)}</span></div>`);
   if (evRows.length) groups.push(['📌 Events', evRows]);
+  // Meals: planned meals by name (and what was planned before a swap), newest first
+  const mealSlot = k => (MEAL_SLOTS.find(x => x.k === k) || {}).label || '';
+  const mealRows = mealPlan().filter(m => hit(m.name) || hit(m.was))
+    .sort((a, b) => b.day.localeCompare(a.day) || mealBySlot(a, b)).slice(0, 40)
+    .map(m => `<div class="sr-row" data-sr="meal" data-d="${escapeHtml(m.day)}"><span class="sr-when">${prettyDate(m.day).replace(/, \d{4}$/, '')} · ${mealSlot(m.slot)}</span><span class="sr-snip">${snippet(hit(m.name) ? m.name : m.was, q)}${m.eaten ? ' ✓' : ''}</span></div>`);
+  if (mealRows.length) groups.push(['🍽️ Meals', mealRows]);
   // Photo captions: the thumbnail opens the photo, the rest of the row opens its day.
   const capRows = [];
   _media.forEach(r => { if (r.kind === 'photo' && hit(r.caption)) capRows.push(r); });
@@ -5563,6 +5689,7 @@ document.addEventListener('click', (ev) => {
   else if (kind === 'plan') { curPlan = row.dataset.id; show('plans'); }
   else if (kind === 'doc') { const dc = DB.docs().find(x => x.id === row.dataset.id); if (dc && dc.kind === 'memory') { curMem = dc.id; memEdit = false; show('memories'); } else { curDoc = row.dataset.id; show('write'); } }
   else if (kind === 'event') { calSel = row.dataset.d; calMonth = calSel.slice(0, 7); show('cal'); }
+  else if (kind === 'meal') { mealsGoDay(row.dataset.d); show('meals'); }
 });
 
 /* ============================================================
@@ -5833,6 +5960,7 @@ function dayOpen(d) {
 function dayFromLabel(k) {
   if (k === 'today') return 'Log';
   if (k === 'cal') return 'Calendar';
+  if (k === 'lift') return 'Lift';
   const n = navCfg().find(x => x.k === k);
   return n ? n.label : 'Back';
 }
@@ -7637,6 +7765,549 @@ document.addEventListener('input', (ev) => {
   if (wv) { const s = waveSettings(); s.vol = (+wv.value) / 100; saveWaveSettings(s);
     if (_waveNodes) _waveNodes.gain.gain.value = Math.max(0.01, Math.min(0.5, s.vol)); }
 });
+
+/* ============================================================
+   SCREEN: LIFT  (low-mood support, fully offline)
+   ===== Lift (low-mood support) =====
+   the maker: "if the mood feels low we need to give them some kind of things like that".
+   When today's mood is low, a warm card under the mood grid offers Lift (dismissable for the
+   day, never a notification). The drawer always offers it, for any mood.
+
+   Lift is six small things: breathe for about a minute, a 5-4-3-2-1 grounding exercise, one
+   small action from a shuffled deck, the person's OWN good days read back to them, a prompt
+   that writes into today's journal, and people to talk to (raised to the top when the mood has
+   been low on 3 of the last 5 logged days, or when they tap "I'm not okay").
+
+   Honest by rule: Daylog is a journal, not a medical service. Nothing here diagnoses or
+   treats. The learning line compares hard days WITH an action against hard days WITHOUT it
+   (a low day is usually followed by a better one anyway, so "your mood rose afterwards" alone
+   would flatter every action), needs LIFT_MIN_N days on both sides, and says it is a pattern.
+
+   Storage: only `lift` on the day's entry, { did: [actionId…], hide: true }. No new dp.* key,
+   so sync (field-level day merge), backup, export and import already carry it. `lift` is in
+   ENTRY_META: a tick or a dismissed card alone never makes a day count as logged.
+   ============================================================ */
+const LIFT_LOW = 4;        // a mood at or under this is a low day (the card shows)
+const LIFT_HARD = 5;       // mood 5 counts as low only with an unpleasant word tagged; the learning line compares days at or under it
+const LIFT_MIN_N = 4;      // fewest days on EACH side before Lift says anything it learned
+const LIFT_HEAVY = { of: 5, low: 3, days: 14 };   // 3+ low of the last 5 logged days, within 14 days
+const LIFT_ACTS = [
+  { id: 'water',   e: '💧', k: 'Drink water',    t: 'Drink a glass of water',     s: 'Slowly. A small reset your body notices.' },
+  { id: 'outside', e: '🌳', k: 'Step outside',   t: 'Step outside for 5 minutes', s: 'Look up at the sky. Notice the air on your skin.' },
+  { id: 'stretch', e: '🧘', k: 'Stretch',        t: 'Stretch for 2 minutes',      s: 'Neck, shoulders, back. Slow and easy.' },
+  { id: 'friend',  e: '💬', k: 'Text a friend',  t: 'Text one friend',            s: '“Thinking of you” is enough. No need to explain.' },
+  { id: 'song',    e: '🎵', k: 'A song you love', t: 'Put on a song you love',    s: 'Just one. Let it fill the room.' },
+  { id: 'tidy',    e: '🧺', k: 'Tidy one spot',  t: 'Tidy one small spot',        s: 'A corner of the desk, one shelf. Small and finished.' },
+  { id: 'shower',  e: '🚿', k: 'Shower',         t: 'Take a shower',              s: 'Warm water, no rush.' },
+  { id: 'eat',     e: '🍎', k: 'Eat something',  t: 'Eat something',              s: 'A real snack counts. Low fuel makes everything heavier.' },
+  { id: 'walk',    e: '🚶', k: 'A short walk',   t: 'Walk for 10 minutes',        s: 'Any direction. Moving helps feelings move too.' },
+  { id: 'light',   e: '🌞', k: 'Let light in',   t: 'Let some light in',          s: 'Open the curtains or a window for a minute.' },
+];
+const LIFT_GROUND = [
+  { n: 5, e: '👀', t: 'things you can see',  s: 'Look around slowly. A colour, a shape, a shadow.' },
+  { n: 4, e: '✋', t: 'things you can feel', s: 'Your feet on the floor, the chair, your clothes, the air.' },
+  { n: 3, e: '👂', t: 'things you can hear', s: 'Near and far. Even quiet has sounds in it.' },
+  { n: 2, e: '🌸', t: 'things you can smell', s: 'Or two smells you like, if nothing is near.' },
+  { n: 1, e: '🍵', t: 'thing you can taste', s: 'Or take one slow sip of something.' },
+];
+const LIFT_BREATH = {
+  box:  { label: 'Box 4·4·4·4', ph: [['in', 4], ['hold', 4], ['out', 4], ['rest', 4]], cycles: 4 },
+  calm: { label: 'Calm 4·7·8',  ph: [['in', 4], ['hold', 7], ['out', 8]], cycles: 3 },
+};
+const LIFT_CUE = { in: 'Breathe in', hold: 'Hold', out: 'Breathe out', rest: 'Hold' };
+const LIFT_PROMPTS = [
+  "What's weighing on you right now?",
+  'If a friend felt like this, what would you tell them?',
+  "What's one thing that's still okay today?",
+  'Name the feeling. Where do you notice it in your body?',
+  'What would make the next hour a little easier?',
+  'What is one small thing you are looking forward to?',
+];
+// Section icons that the app's ICONS set does not have (same Lucide-style stroke).
+const LIFT_ICO = {
+  wind: '<path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/>',
+  call: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2Z"/>',
+  tick: '<path d="M20 6 9 17l-5-5"/>',
+  shuffle: '<path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="m4 4 5 5"/>',
+};
+function liftIco(name, size) {
+  const p = LIFT_ICO[name]; if (!p) return icon(name, size);
+  size = size || 20;
+  return `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+
+/* ---------- the pure parts (unit-tested) ---------- */
+function liftMood(en) { const v = en && en.mood; return v == null || v === '' || isNaN(+v) ? null : +v; }
+const LIFT_LOW_WORDS = MM_QUAD.red.words.concat(MM_QUAD.blue.words);
+const LIFT_GOOD_WORDS = MM_QUAD.yellow.words.concat(MM_QUAD.green.words);
+/* Low = mood 4 or under, or a middle mood (5, the mood grid's unpleasant middle column) with an
+   unpleasant word tagged — the person has named the feeling. A day with no mood but #sad
+   tagged counts too. */
+function liftIsLow(en) {
+  const m = liftMood(en);
+  if (m != null && m <= LIFT_LOW) return true;
+  if (m != null && m > LIFT_HARD) return false;
+  const j = String((en && en.journal) || '');
+  return !!j && LIFT_LOW_WORDS.some(w => hasTag(j, '#' + w.toLowerCase()));
+}
+function liftCardShows(en, date, today) {
+  return date === (today || todayStr()) && liftIsLow(en) && !(en && objOf(en.lift).hide);
+}
+/* The last LIFT_HEAVY.of days that have a mood, within LIFT_HEAVY.days, and how many were low.
+   Sample days are not the person's and do not count. */
+function liftHeavyDays(ents, today) {
+  const t = today || todayStr(), from = addDays(t, -(LIFT_HEAVY.days - 1)), e = ents || {};
+  const days = Object.keys(e).filter(d => d >= from && d <= t && e[d] && !e[d].sample && liftMood(e[d]) != null).sort().slice(-LIFT_HEAVY.of);
+  return { low: days.filter(d => liftMood(e[d]) <= LIFT_LOW).length, of: days.length };
+}
+function liftEscalate(ents, today) { return liftHeavyDays(ents, today).low >= LIFT_HEAVY.low; }
+function liftDid(en) { const d = objOf(en && en.lift).did; return Array.isArray(d) ? d.filter(x => typeof x === 'string') : []; }
+/* Which action has helped THIS person. For every hard day (mood ≤ LIFT_HARD) with a mood the
+   next day: how much the mood moved by the next day. Days the action was done vs other hard
+   days. Both sides need LIFT_MIN_N days, and the gap must be at least 0.3, or nothing is said. */
+function liftLearn(ents) {
+  const e = ents || {}, rise = [];
+  Object.keys(e).forEach(d => {
+    const en = e[d]; if (!en || en.sample) return;
+    const m = liftMood(en); if (m == null || m > LIFT_HARD) return;
+    const n = liftMood(e[addDays(d, 1)]); if (n == null) return;
+    rise.push({ r: n - m, did: liftDid(en) });
+  });
+  const avg = a => a.reduce((s, x) => s + x, 0) / a.length;
+  let best = null;
+  LIFT_ACTS.forEach(a => {
+    const on = [], off = [];
+    rise.forEach(x => (x.did.includes(a.id) ? on : off).push(x.r));
+    if (on.length < LIFT_MIN_N || off.length < LIFT_MIN_N) return;
+    const diff = avg(on) - avg(off);
+    if (diff >= 0.3 && (!best || diff > best.diff)) best = { act: a, diff, on: avg(on), off: avg(off), nOn: on.length, nOff: off.length };
+  });
+  return best;
+}
+function liftLearnLine(L) {
+  if (!L) return '';
+  const f = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1);
+  return `After <b>‘${escapeHtml(L.act.k)}’</b> on a hard day, your mood the next day moved <b>${f(L.on)}</b> on average, vs <b>${f(L.off)}</b> after hard days without it (${L.nOn} vs ${L.nOff} days). A pattern in your own log, not proof.`;
+}
+/* Good days to read back: a mood of 8+ before today with something to show — words they wrote,
+   a pleasant mood word tagged, or a photo. Newest first. */
+function liftGoodDays(ents, today) {
+  const t = today || todayStr(), e = ents || {}, pics = {};
+  try { _media.forEach(r => { if (r.ctx === 'log' && r.kind === 'photo') pics[r.day] = (pics[r.day] || 0) + 1; }); } catch (err) {}
+  const out = [];
+  Object.keys(e).forEach(d => {
+    const en = e[d]; if (d >= t || !/^\d{4}-\d{2}-\d{2}$/.test(d) || !en || en.sample) return;
+    const m = liftMood(en); if (m == null || m < 8) return;
+    const j = String(en.journal || '');
+    const words = LIFT_GOOD_WORDS.filter(w => hasTag(j, '#' + w.toLowerCase()));
+    // the tagged words show as chips, so they come out of the quote
+    let text = j.replace(/#[\p{L}\p{N}_-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (!text) text = String(en.wentWell || '').replace(/\s+/g, ' ').trim();
+    if (!text && !words.length && !pics[d]) return;
+    out.push({ d, m, text, words, pics: pics[d] || 0 });
+  });
+  return out.sort((a, b) => b.d.localeCompare(a.d));
+}
+
+/* ---------- writing to today's entry ----------
+   From the Log, Lift changes go through the open draft and its autosave like any Log edit.
+   From the Lift screen, the pending autosave is flushed first (or it would land later and
+   overwrite this), the stored day is changed, and the Log's draft is kept in step. */
+function liftWrite(fn, fields) {
+  const d = todayStr();
+  flushAutosave();
+  const all = DB.entries();
+  const en = all[d] || { habits: {} };
+  fn(en);
+  en.updatedAt = new Date().toISOString();
+  delete en.sample;   // a sample day you wrote in is yours now (as saveDraftNow does)
+  all[d] = en;
+  if (DB.saveEntries(all) === false) return false;
+  if (logDate === d && draft) (fields || []).forEach(k => { if (en[k] !== undefined) draft[k] = JSON.parse(JSON.stringify(en[k])); else delete draft[k]; });
+  try { refreshStreak(); } catch (e) {}
+  try { syncEntry(d, en); } catch (e) {}
+  return true;
+}
+function liftToggleAct(id) {
+  let now = false;
+  const ok = liftWrite(en => {
+    const L = Object.assign({}, objOf(en.lift)), did = liftDid(en);
+    const i = did.indexOf(id);
+    if (i >= 0) did.splice(i, 1); else { did.push(id); now = true; }
+    if (did.length) L.did = did; else delete L.did;
+    if (Object.keys(L).length) en.lift = L; else delete en.lift;
+  }, ['lift']);
+  return ok ? now : null;
+}
+function liftSaveWriting(text) {
+  text = String(text || '').trim(); if (!text) return false;
+  return liftWrite(en => { const j = String(en.journal || '').replace(/\s+$/, ''); en.journal = j ? j + '\n\n' + text : text; }, ['journal']);
+}
+
+/* ---------- the card on the Log ---------- */
+function liftLogEntries() {
+  const e = DB.entriesRO(), t = todayStr();
+  return logDate === t && draft ? Object.assign({}, e, { [t]: draft }) : e;
+}
+function liftCardKey() {
+  if (!(draft && liftCardShows(draft, logDate))) return '';
+  return liftEscalate(liftLogEntries()) ? 'heavy' : 'low';
+}
+function liftCardHTML(k) {
+  if (k === undefined) k = liftCardKey();
+  if (!k) return '';
+  const heavy = k === 'heavy';
+  return `<div class="card lift-card" role="region" aria-label="Lift">
+    <span class="lift-card-orb" aria-hidden="true"></span>
+    <div class="lift-card-body">
+      <b class="lift-card-h">${heavy ? 'It has been a heavy few days' : 'Rough day?'}</b>
+      <span class="lift-card-s">${heavy ? 'Lift has a few small things to try, and people you can talk to.' : 'A few small things that can help, whenever you want them.'}</span>
+      <div class="lift-card-acts">
+        <button type="button" class="btn btn-primary btn-sm" data-lift-open>Open Lift</button>
+        <button type="button" class="lift-card-x" data-lift-dismiss>Not today</button>
+      </div>
+    </div>
+  </div>`;
+}
+function liftSlotHTML() { const k = liftCardKey(); return `<div id="lift-slot" data-k="${k}">${liftCardHTML(k)}</div>`; }
+// Called from autosaveDraft: the card appears as soon as a low mood is tapped, and goes when it rises.
+// Not while typing: a #sad typed in the journal must not push the text field down mid-word.
+// The card catches up on the next tap or render.
+function liftSlotRefresh() {
+  const s = document.getElementById('lift-slot'); if (!s) return;
+  const a = document.activeElement; if (a && a.matches && a.matches('textarea, input[type=text], [contenteditable]')) return;
+  const k = liftCardKey(); if (s.dataset.k === k) return;
+  s.dataset.k = k; s.innerHTML = liftCardHTML(k);
+  const c = s.querySelector('.lift-card'); if (c) c.classList.add('lift-in');
+}
+function liftDrawerHTML(cur) {
+  return `<h3 class="drawer-sec">For heavy moments</h3>
+    <button class="drawer-row lift-drawer${cur === 'lift' ? ' on' : ''}" data-screen="lift">
+      <span class="drawer-ico">${icon('heart', 21)}</span>
+      <span class="drawer-lbl"><span>Lift</span><span class="drawer-peek">Breathe, ground yourself, small steps</span></span></button>`;
+}
+
+/* ---------- the Lift screen ---------- */
+let _liftNotOk = null, _liftPat = 'box', _liftBreath = null, _liftBrTimer = null,
+  _liftGround = { step: 0, n: 0, wait: false }, _liftDeck = null, _liftGood = null, _liftPrompt = 0, _liftText = '', _liftSaved = false;
+function liftReduced() { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } }
+function liftSecHead(ico, eyebrow, title) {
+  return `<div class="lift-sec-h"><span class="lift-sec-ico">${liftIco(ico, 19)}</span>
+    <div class="lift-sec-tt"><span class="lift-eyebrow">${eyebrow}</span><h2 class="lift-h">${title}</h2></div></div>`;
+}
+function liftHeroHTML(st) {
+  const [h, p] = st.notOk ? ['Thank you for saying it.', "You don't have to fix anything right now. The lines below are free, and someone is there any time."]
+    : st.low ? ['Today feels heavy.', "That's okay. Pick one small thing below. One is enough."]
+    : ['Be gentle with yourself.', 'A few small things for when the day feels heavy. Take what helps, skip the rest.'];
+  return `<div class="lift-hero">
+    <div class="lift-hero-art" aria-hidden="true"><i></i><i></i><i></i></div>
+    <span class="lift-eyebrow">Lift</span>
+    <h2 class="lift-hero-h">${h}</h2>
+    <p class="lift-hero-p">${p}</p>
+    <div class="lift-hero-acts">
+      <button type="button" class="btn btn-primary btn-sm" data-lift-go="breathe">${liftIco('wind', 16)} Breathe for a minute</button>
+      ${st.notOk ? '' : `<button type="button" class="btn btn-ghost btn-sm lift-notok" data-lift-notok>I'm not okay</button>`}
+    </div>
+  </div>`;
+}
+function liftBreathHTML() {
+  const b = _liftBreath, pat = LIFT_BREATH[_liftPat];
+  const state = !b ? 'idle' : b.done ? 'done' : 'run';
+  const cue = state === 'done' ? 'Well done' : state === 'idle' ? 'Ready when you are' : '';
+  const sub = state === 'done' ? 'Notice how your body feels now.' : state === 'idle' ? `${pat.label} · tap Start, then follow the circle` : '';
+  return `<section class="card lift-sec" id="lift-breathe">
+    ${liftSecHead('wind', 'Breathe · about a minute', 'Slow your breathing down')}
+    <div class="lift-br lift-br-${state}">
+      <div class="lift-br-stage">
+        <svg class="lift-br-ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="lift-br-track" cx="60" cy="60" r="56"/><circle class="lift-br-prog" id="lift-br-prog" cx="60" cy="60" r="56"/></svg>
+        <div class="lift-orb" id="lift-orb"></div>
+        <b class="lift-br-n" id="lift-br-n" aria-hidden="true">${state === 'done' ? liftIco('tick', 38) : ''}</b>
+      </div>
+      <div class="lift-br-cue"><b id="lift-br-cue" aria-live="polite">${cue}</b><span id="lift-br-sub">${escapeHtml(sub)}</span></div>
+      ${state === 'run' ? '' : `<div class="lift-pat" role="group" aria-label="Breathing rhythm">${Object.keys(LIFT_BREATH).map(k =>
+        `<button type="button" class="lift-pat-b${k === _liftPat ? ' on' : ''}" data-lift-pat="${k}" aria-pressed="${k === _liftPat}">${LIFT_BREATH[k].label}</button>`).join('')}</div>`}
+      <div class="lift-br-acts">
+        <button type="button" class="btn ${state === 'run' ? 'btn-ghost' : 'btn-primary'} btn-sm" data-lift-breathe>${state === 'run' ? 'Stop' : state === 'done' ? 'Again' : 'Start'}</button>
+        ${state === 'done' ? `<button type="button" class="btn btn-ghost btn-sm" data-lift-go="ground">Next: ground yourself</button>` : ''}
+      </div>
+    </div>
+  </section>`;
+}
+function liftBreathTimeline() {
+  const p = LIFT_BREATH[_liftPat], tl = []; let t = 0;
+  for (let c = 0; c < p.cycles; c++) p.ph.forEach(([k, s]) => { tl.push({ k, s, at: t }); t += s; });
+  return { tl, total: t };
+}
+function liftBreathStart() {
+  const { tl, total } = liftBreathTimeline();
+  _liftBreath = { tl, total, t0: Date.now(), cur: -1, done: false };
+  clearInterval(_liftBrTimer); _liftBrTimer = setInterval(liftBreathTick, 200);
+  liftSecSwap('lift-breathe', liftBreathHTML());
+  liftBreathTick();
+}
+function liftBreathStop(keepDone) {
+  clearInterval(_liftBrTimer); _liftBrTimer = null;
+  if (!keepDone) _liftBreath = null;
+}
+function liftBreathTick() {
+  const b = _liftBreath; if (!b || b.done) { liftBreathStop(true); return; }
+  if (!isOn('lift')) { liftBreathStop(); return; }   // left the screen: stop quietly
+  const el = (Date.now() - b.t0) / 1000;
+  if (el >= b.total) {
+    b.done = true; liftBreathStop(true); buzz(24);
+    liftSecSwap('lift-breathe', liftBreathHTML());
+    return;
+  }
+  let i = b.tl.length - 1; while (i > 0 && b.tl[i].at > el) i--;
+  const ph = b.tl[i], left = Math.max(1, Math.ceil(ph.at + ph.s - el)), per = LIFT_BREATH[_liftPat].ph.length;
+  const orb = document.getElementById('lift-orb');
+  if (orb && orb.dataset.ph !== String(i)) {
+    if (b.cur !== i && b.cur !== -1) buzz(8);
+    b.cur = i; orb.dataset.ph = String(i);
+    void orb.offsetWidth;   // a freshly drawn orb must have its start size before the class, or it jumps
+    orb.style.setProperty('--ph', ph.s + 's');
+    orb.className = 'lift-orb is-' + ph.k;
+  }
+  const set = (id, v) => { const x = document.getElementById(id); if (x && x.textContent !== v) x.textContent = v; };
+  set('lift-br-cue', LIFT_CUE[ph.k]);
+  set('lift-br-n', String(left));
+  set('lift-br-sub', `Round ${Math.floor(i / per) + 1} of ${LIFT_BREATH[_liftPat].cycles}`);
+  const pr = document.getElementById('lift-br-prog'); if (pr) pr.style.strokeDashoffset = String(351.86 * (1 - el / b.total));
+}
+function liftGroundHTML() {
+  const g = _liftGround;
+  const head = liftSecHead('leaf', 'Ground yourself · 5-4-3-2-1', 'Come back to right now');
+  if (g.step >= LIFT_GROUND.length) return `<section class="card lift-sec" id="lift-ground">${head}
+    <div class="lift-gr-done lift-fade">
+      <span class="lift-gr-e" aria-hidden="true">🌿</span>
+      <b>You're here, right now.</b>
+      <span>Grounding brings your attention back to the present. Come back to it any time.</span>
+      <button type="button" class="btn btn-ghost btn-sm" data-lift-gr-reset>Do it again</button>
+    </div></section>`;
+  const s = LIFT_GROUND[g.step];
+  return `<section class="card lift-sec" id="lift-ground">${head}
+    <div class="lift-gr-steps" aria-hidden="true">${LIFT_GROUND.map((x, i) => `<span class="${i < g.step ? 'done' : i === g.step ? 'on' : ''}">${x.n}</span>`).join('')}</div>
+    <button type="button" class="lift-gr-card lift-fade" data-lift-tap aria-label="${s.n} ${s.t}. Tap once for each one you notice. ${g.n} of ${s.n} so far.">
+      <span class="lift-gr-e" aria-hidden="true">${s.e}</span>
+      <span class="lift-gr-q">Name <b>${s.n}</b> ${s.t}</span>
+      <span class="lift-gr-s">${s.s}</span>
+      <span class="lift-gr-dots" aria-hidden="true">${Array.from({ length: s.n }, (_, i) => `<i class="${i < g.n ? 'on' : ''}"></i>`).join('')}</span>
+      <span class="lift-gr-hint">${g.n ? `${g.n} of ${s.n}` : 'Tap once for each one you notice'}</span>
+    </button>
+    <div class="lift-gr-foot"><span>Step ${g.step + 1} of ${LIFT_GROUND.length}</span>
+      <button type="button" class="lift-link" data-lift-gr-skip>Skip this one</button></div>
+  </section>`;
+}
+function liftDeckOrder() {
+  if (_liftDeck) return _liftDeck;
+  const ids = LIFT_ACTS.map(a => a.id);
+  for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+  // what has helped this person before comes first
+  let L = null; try { L = liftLearn(DB.entriesRO()); } catch (e) {}
+  if (L) { ids.splice(ids.indexOf(L.act.id), 1); ids.unshift(L.act.id); }
+  return (_liftDeck = { ids, i: 0 });
+}
+function liftSmallHTML(anim) {
+  const t = todayStr(), en = DB.entriesRO()[t], did = liftDid(en);
+  const dk = liftDeckOrder(), a = LIFT_ACTS.find(x => x.id === dk.ids[dk.i % dk.ids.length]) || LIFT_ACTS[0];
+  const done = did.includes(a.id);
+  let L = null; try { L = liftLearn(DB.entriesRO()); } catch (e) {}
+  const doneActs = LIFT_ACTS.filter(x => did.includes(x.id));
+  return `<section class="card lift-sec" id="lift-small">
+    ${liftSecHead('sparkle', 'One small thing', 'Pick one. Small still counts.')}
+    <div class="lift-deck">
+      <div class="lift-act${done ? ' done' : ''}${anim ? ' lift-deal' : ''}">
+        <span class="lift-act-e" aria-hidden="true">${a.e}</span>
+        <b class="lift-act-t">${escapeHtml(a.t)}</b>
+        <span class="lift-act-s">${escapeHtml(a.s)}</span>
+        ${done ? `<span class="lift-act-ok">${liftIco('tick', 15)} Done today. That counts.</span>` : ''}
+      </div>
+    </div>
+    <div class="lift-deck-acts">
+      <button type="button" class="btn btn-ghost btn-sm" data-lift-next>${liftIco('shuffle', 15)} Another idea</button>
+      <button type="button" class="btn ${done ? 'btn-ghost' : 'btn-primary'} btn-sm" data-lift-did="${a.id}">${done ? 'Undo' : 'I did this'}</button>
+    </div>
+    ${doneActs.length ? `<div class="lift-did-row"><span>Today</span>${doneActs.map(x => `<span class="lift-chip"><span aria-hidden="true">${x.e}</span> ${escapeHtml(x.k)}</span>`).join('')}</div>` : ''}
+    ${L ? `<div class="lift-learn">${icon('lightbulb', 16)}<span>${liftLearnLine(L)}</span></div>` : ''}
+  </section>`;
+}
+function liftGoodHTML() {
+  // days with a few real words (or a photo) first, newest first within each group
+  const rich = g => (g.text.length >= 24 || g.pics > 0 ? 1 : 0);
+  const goods = liftGoodDays(DB.entriesRO()).sort((a, b) => rich(b) - rich(a));
+  const nRich = goods.filter(rich).length || goods.length;
+  let mems = [];
+  try { mems = memList().slice().sort((a, b) => (memCover(b) ? 1 : 0) - (memCover(a) ? 1 : 0) || memDate(b).localeCompare(memDate(a))).slice(0, 3); } catch (e) {}
+  const head = liftSecHead('sun', 'From your good days', 'You have felt better than this');
+  if (!goods.length && !mems.length) return `<section class="card lift-sec" id="lift-good">${head}
+    <p class="lift-empty">When you log a day that feels good, Lift keeps it here for a day like this one.</p></section>`;
+  let day = '';
+  if (goods.length) {
+    // start somewhere new each day, not always on the newest
+    if (_liftGood == null) _liftGood = [...todayStr()].reduce((s, c) => s + c.charCodeAt(0), 0) % nRich;
+    const g = goods[_liftGood % goods.length];
+    const when = relDay(g.d).toLowerCase();
+    const lead = g.text ? `On a good day ${when}, you wrote` : g.words.length ? `On a good day ${when}, you felt` : `A good day, ${when}`;
+    const pics = g.pics ? mediaList('log', g.d).filter(r => r.kind === 'photo').slice(0, 3) : [];
+    const q = g.text.length > 240 ? g.text.slice(0, 240).replace(/\s+\S*$/, '') + '…' : g.text;
+    day = `<figure class="lift-good lift-fade">
+      <figcaption class="lift-good-when">${escapeHtml(lead)}<span>${escapeHtml(prettyDate(g.d))} · mood ${g.m}</span></figcaption>
+      ${q ? `<blockquote class="lift-good-q">${escapeHtml(q)}</blockquote>` : ''}
+      ${g.words.length ? `<div class="lift-good-w">${g.words.map(w => `<span class="lift-chip">${escapeHtml(w)}</span>`).join('')}</div>` : ''}
+      ${pics.length ? `<div class="otd-pics">${pics.map(r => `<button class="mthumb" data-mview="${r.id}" aria-label="Photo from ${escapeHtml(prettyDate(g.d))}"><img src="${mediaUrl(r, 't')}" alt="" loading="lazy" decoding="async"></button>`).join('')}</div>` : ''}
+      <div class="lift-good-acts">
+        <button type="button" class="lift-link" data-lift-day="${g.d}">Open that day ${icon('chevR', 14)}</button>
+        ${goods.length > 1 ? `<button type="button" class="lift-link" data-lift-good-next>${liftIco('shuffle', 14)} Another good day</button>` : ''}
+      </div>
+    </figure>`;
+  }
+  const mem = mems.length ? `<div class="lift-mems"><span class="lift-mini-h">Memories you kept</span><div class="lift-mem-row">${mems.map(m => {
+    const c = memCover(m);
+    return `<button type="button" class="lift-mem" data-lift-mem="${escapeHtml(m.id)}">
+      <span class="lift-mem-c${c ? '' : ' blank'}">${c ? `<img src="${mediaUrl(c, 't')}" alt="" loading="lazy" decoding="async">` : `<b aria-hidden="true">${escapeHtml(([...memTitle(m)][0] || '').toUpperCase())}</b>`}</span>
+      <span class="lift-mem-t">${escapeHtml(memTitle(m))}</span>
+      <span class="lift-mem-d">${escapeHtml(relDay(memDate(m)))}</span></button>`; }).join('')}</div></div>` : '';
+  return `<section class="card lift-sec" id="lift-good">${head}${day}${mem}</section>`;
+}
+function liftWriteHTML() {
+  return `<section class="card lift-sec" id="lift-write">
+    ${liftSecHead('pencil', 'Write it out', 'Get it out of your head')}
+    <div class="lift-prompt-row">
+      <p class="lift-prompt">${escapeHtml(LIFT_PROMPTS[_liftPrompt % LIFT_PROMPTS.length])}</p>
+      <button type="button" class="lift-prompt-next" data-lift-prompt aria-label="A different prompt" title="A different prompt">${liftIco('shuffle', 17)}</button>
+    </div>
+    <textarea id="lift-text" class="lift-text" placeholder="As much or as little as you like…">${escapeHtml(_liftText)}</textarea>
+    <div class="lift-write-acts">
+      <button type="button" class="btn btn-ghost btn-sm lift-mic" data-mic="#lift-text" aria-label="Speak instead">${icon('mic', 17)}</button>
+      <button type="button" class="btn btn-primary btn-sm lift-save" data-lift-save>Save to today's journal</button>
+    </div>
+    ${_liftSaved ? `<p class="lift-saved lift-fade">${liftIco('tick', 15)} Saved to today's journal. You don't have to fix it; writing it down is enough.</p>` : ''}
+  </section>`;
+}
+function liftTalkHTML(mode, hd) {
+  const intro = mode === 'notok' ? "If you can, reach out to someone now: a friend, family, or one of these free lines. You don't need the right words."
+    : mode === 'heavy' ? `Your mood has been low on ${hd.low} of your last ${hd.of} logged days. That is a lot to carry alone, and talking to someone can really help.`
+    : "You don't have to carry it alone. Talking to someone, a friend or a trained listener, often helps more than we expect.";
+  return `<section class="card lift-sec lift-talk${mode ? ' raised' : ''}" id="lift-talk">
+    ${liftSecHead('call', 'Talk to someone', mode === 'heavy' ? 'It has been a heavy few days' : mode === 'notok' ? "You don't have to do this alone" : 'Reach out, it helps')}
+    <p class="lift-talk-p">${intro}</p>
+    <div class="lift-line">
+      <div class="lift-line-t"><b>Tele-MANAS</b><span>India · free · 24/7</span></div>
+      <p class="lift-line-s">The Government of India's mental health helpline, with trained counsellors in many Indian languages.</p>
+      <div class="lift-line-acts">
+        <a class="btn btn-primary btn-sm lift-call" href="tel:14416">${liftIco('call', 15)} Call 14416</a>
+        <a class="btn btn-ghost btn-sm lift-call" href="tel:18008914416">1-800-891-4416</a>
+      </div>
+    </div>
+    <div class="lift-line">
+      <div class="lift-line-t"><b>Outside India</b></div>
+      <p class="lift-line-s">Find A Helpline lists free, confidential helplines in your country.</p>
+      <a class="lift-link" href="https://findahelpline.com" target="_blank" rel="noopener noreferrer">findahelpline.com ${icon('chevR', 14)}</a>
+    </div>
+    <p class="lift-talk-foot">If you are in danger right now, call your local emergency number (112 in India).</p>
+  </section>`;
+}
+function renderLift() {
+  flushAutosave();   // a mood typed a moment ago on the Log counts
+  document.getElementById('screen-title').textContent = 'Lift';
+  document.getElementById('screen-sub').textContent = 'Small things for heavy moments';
+  const t = todayStr(), ents = DB.entriesRO(), hd = liftHeavyDays(ents, t);
+  const st = { notOk: _liftNotOk === t, low: liftIsLow(ents[t]), heavy: hd.low >= LIFT_HEAVY.low };
+  const mode = st.notOk ? 'notok' : st.heavy ? 'heavy' : '';
+  const talk = liftTalkHTML(mode, hd);
+  document.getElementById('s-lift').innerHTML = `<div class="lift">
+    ${liftHeroHTML(st)}
+    ${mode ? talk : ''}
+    ${liftBreathHTML()}
+    ${liftGroundHTML()}
+    ${liftSmallHTML()}
+    ${liftGoodHTML()}
+    ${liftWriteHTML()}
+    ${mode ? '' : talk}
+    <p class="lift-foot">Lift is part of a private journal, not a medical service. It cannot diagnose or treat anything. It works offline, and what you tick and write stays in your own log.</p>
+  </div>`;
+  if (_liftBreath && !_liftBreath.done) liftBreathTick();
+}
+function liftSecSwap(id, html) {
+  const el = document.getElementById(id); if (!el) return;
+  const tmp = document.createElement('div'); tmp.innerHTML = html;
+  if (tmp.firstElementChild) el.replaceWith(tmp.firstElementChild);
+}
+function liftScrollTo(id) {
+  const el = document.getElementById(id); if (!el) return;
+  const y = el.getBoundingClientRect().top + (window.scrollY || 0) - 84;
+  try { window.scrollTo({ top: Math.max(0, y), behavior: liftReduced() ? 'auto' : 'smooth' }); } catch (e) {}
+}
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest) return;
+  // the card on the Log
+  const lc = ev.target.closest('[data-lift-open],[data-lift-dismiss]');
+  if (lc) {
+    if (lc.hasAttribute('data-lift-open')) { navigateTo('lift'); return; }
+    if (!draft) return;
+    const before = draft.lift ? JSON.parse(JSON.stringify(draft.lift)) : undefined, d = draft;
+    draft.lift = Object.assign({}, objOf(draft.lift), { hide: true }); autosaveDraft();
+    undoToast('Okay, not today. Lift is always in the menu.', () => {
+      if (before === undefined) delete d.lift; else d.lift = before;
+      if (d === draft) autosaveDraft(); else liftWrite(en => { if (before === undefined) delete en.lift; else en.lift = before; }, ['lift']);
+    });
+    return;
+  }
+  if (!isOn('lift')) return;
+  const b = ev.target.closest('[data-lift-go],[data-lift-notok],[data-lift-breathe],[data-lift-pat],[data-lift-tap],[data-lift-gr-skip],[data-lift-gr-reset],[data-lift-next],[data-lift-did],[data-lift-day],[data-lift-good-next],[data-lift-mem],[data-lift-prompt],[data-lift-save]');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.liftGo) {
+    liftScrollTo('lift-' + d.liftGo);
+    if (d.liftGo === 'breathe' && !(_liftBreath && !_liftBreath.done)) liftBreathStart();
+    return;
+  }
+  if (b.hasAttribute('data-lift-notok')) { _liftNotOk = todayStr(); renderLift(); window.scrollTo(0, 0); buzz(12); return; }
+  if (b.hasAttribute('data-lift-breathe')) {
+    if (_liftBreath && !_liftBreath.done) { liftBreathStop(); liftSecSwap('lift-breathe', liftBreathHTML()); }
+    else liftBreathStart();
+    return;
+  }
+  if (d.liftPat) { _liftPat = LIFT_BREATH[d.liftPat] ? d.liftPat : 'box'; if (_liftBreath && _liftBreath.done) _liftBreath = null; liftSecSwap('lift-breathe', liftBreathHTML()); return; }
+  if (b.hasAttribute('data-lift-tap')) {
+    const g = _liftGround, s = LIFT_GROUND[g.step]; if (!s || g.wait) return;
+    g.n = Math.min(s.n, g.n + 1); buzz(10);
+    if (g.n >= s.n) {
+      g.wait = true; liftSecSwap('lift-ground', liftGroundHTML());
+      setTimeout(() => { g.wait = false; g.step++; g.n = 0; liftSecSwap('lift-ground', liftGroundHTML()); if (g.step >= LIFT_GROUND.length) buzz(24); }, liftReduced() ? 250 : 650);
+    } else {
+      const card = b; const dots = card.querySelectorAll('.lift-gr-dots i'); if (dots[g.n - 1]) dots[g.n - 1].classList.add('on');
+      const h = card.querySelector('.lift-gr-hint'); if (h) h.textContent = `${g.n} of ${s.n}`;
+      card.setAttribute('aria-label', `${s.n} ${s.t}. ${g.n} of ${s.n} so far.`);
+    }
+    return;
+  }
+  if (b.hasAttribute('data-lift-gr-skip')) { const g = _liftGround; if (g.wait) return; g.step++; g.n = 0; liftSecSwap('lift-ground', liftGroundHTML()); return; }
+  if (b.hasAttribute('data-lift-gr-reset')) { _liftGround = { step: 0, n: 0, wait: false }; liftSecSwap('lift-ground', liftGroundHTML()); return; }
+  if (b.hasAttribute('data-lift-next')) { const dk = liftDeckOrder(); dk.i = (dk.i + 1) % dk.ids.length; liftSecSwap('lift-small', liftSmallHTML(true)); return; }
+  if (d.liftDid) {
+    const now = liftToggleAct(d.liftDid);
+    if (now === null) return;   // the write failed; safeSet has already said so
+    if (now) { buzz(18); toast('Ticked. That counts.'); }
+    liftSecSwap('lift-small', liftSmallHTML());
+    return;
+  }
+  if (d.liftDay) { dayOpen(d.liftDay); return; }
+  if (b.hasAttribute('data-lift-good-next')) { _liftGood = (_liftGood || 0) + 1; liftSecSwap('lift-good', liftGoodHTML()); return; }
+  if (d.liftMem) { memOpenPage(d.liftMem); return; }
+  if (b.hasAttribute('data-lift-prompt')) { _liftPrompt = (_liftPrompt + 1) % LIFT_PROMPTS.length; _liftSaved = false; liftSecSwap('lift-write', liftWriteHTML()); return; }
+  if (b.hasAttribute('data-lift-save')) {
+    const ta = document.getElementById('lift-text'); const text = ta ? ta.value : _liftText;
+    if (!String(text || '').trim()) { toast('Write a line first, even a short one'); if (ta) ta.focus(); return; }
+    if (!liftSaveWriting(text)) return;
+    _liftText = ''; _liftSaved = true; buzz(14);
+    liftSecSwap('lift-write', liftWriteHTML());
+    return;
+  }
+});
+document.addEventListener('input', (ev) => { if (ev.target && ev.target.id === 'lift-text') { _liftText = ev.target.value; if (_liftSaved) { _liftSaved = false; const s = document.querySelector('#lift-write .lift-saved'); if (s) s.remove(); } } });
+/* ===== end Lift ===== */
 
 /* ============================================================
    SCREEN: CALENDAR  (month grid of your data + dated events)
@@ -9467,6 +10138,7 @@ const BACKUP_KEYS = ['entries', 'tasks', 'notes', 'plans', 'projects', 'pjnames'
   'milestones', 'alarmSound', 'alarmHealth', 'waves',
   'hapticsOff', 'ringOff', 'throwbackOff', 'moodMeterOff', 'nudgeOff',
   'usageDisclosure', 'exactAsked',
+  'meals', 'meallib', 'mealshop',   // Meals: the plan, your meals, the shopping list
   /* Added v231, and the v231 note about it was WRONG. dp.settings — name, reminder time, sync
      URL — was never actually being lost: backupBlob() special-cased it as `{ settings:
      DB.settings() }` and importData had a matching `d.settings` branch, both there since the
@@ -14886,6 +15558,838 @@ function mnChartsHTML() {
 
 
 /* ============================================================
+   MEALS — a weekly meal planner, the shopping list it adds up to, and "eaten" on the Log.
+   ------------------------------------------------------------
+   ===== Meals =====
+   Three lists. All three are in LIST_SYNC (saved through listSave, so every item carries its
+   own change stamp and merges item by item on a pull), in the pushState payload and in
+   BACKUP_KEYS:
+     dp.meals     one item per planned meal:
+                    { id, day: 'YYYY-MM-DD', slot: 'b'|'l'|'d'|'s', name, emoji,
+                      diet: 'veg'|'nonveg'|'egg'|'', tags: ['light','protein'],
+                      lib (the library meal it came from), eaten: true, was (the name it
+                      replaced, when swapped on the day or after) }
+                  The name, emoji and tags are copied onto the plan, so a plan still reads right
+                  after its library meal is deleted. A slot may hold several meals (snacks, or
+                  dal and rice), which is also why two phones planning the same slot keep both.
+     dp.meallib   the person's own meals: { id, name, emoji, diet, tags, ing: 'onion, rice', fav }.
+                  Ingredients live here, not on each plan, so one edit reaches every plan.
+     dp.mealshop  the shopping list: items typed in { id, name, done, manual: true }, and ticks on
+                  items worked out from the plan { id: 'g:<ingredient>', name, done, src: [plan
+                  ids], cleared }. A worked-out item is ticked (or cleared) for the meals it was
+                  ticked for: plan another meal that needs it and it comes back, unticked.
+                  Its id is the ingredient itself, so two phones ticking "onion" write the same
+                  item and the later tick wins, instead of making two.
+   Nothing here is derived-and-stored: counts, the list, suggestions and the insight are all
+   worked out on render.
+   ============================================================ */
+const MEAL_SLOTS = [
+  { k: 'b', label: 'Breakfast', short: 'Bfast', ico: 'sunrise' },
+  { k: 'l', label: 'Lunch',     short: 'Lunch', ico: 'sun' },
+  { k: 'd', label: 'Dinner',    short: 'Dinner', ico: 'moon' },
+  { k: 's', label: 'Snacks',    short: 'Snack', ico: 'cookie' },
+];
+const MEAL_DIETS = { veg: 'Veg', egg: 'Egg', nonveg: 'Non-veg' };
+const MEAL_TAGS = { light: 'Light', protein: 'Protein' };
+/* Starter ideas, rich in Indian everyday food. `s` = the slots each one suits (sorts them first
+   there). Ingredients are a starting point the person edits; they make the shopping list work
+   from the very first plan. Single-codepoint emoji only (gotchas.md ▸ Emoji / rendering). */
+const MEAL_IDEAS = [
+  { name: 'Idli & sambar', emoji: '🍥', diet: 'veg', tags: ['light'], s: 'b', ing: 'idli batter, toor dal, tomato, onion, sambar powder' },
+  { name: 'Masala dosa', emoji: '🫓', diet: 'veg', tags: [], s: 'bd', ing: 'dosa batter, potato, onion, mustard seeds, curry leaves' },
+  { name: 'Poha', emoji: '🍚', diet: 'veg', tags: ['light'], s: 'b', ing: 'poha, onion, peanuts, potato, curry leaves, lemon' },
+  { name: 'Upma', emoji: '🥣', diet: 'veg', tags: ['light'], s: 'b', ing: 'rava, onion, green chilli, curry leaves, mustard seeds' },
+  { name: 'Aloo paratha & curd', emoji: '🫓', diet: 'veg', tags: [], s: 'bl', ing: 'wheat flour, potato, green chilli, butter, curd' },
+  { name: 'Besan chilla', emoji: '🥞', diet: 'veg', tags: ['protein'], s: 'b', ing: 'besan, onion, tomato, green chilli' },
+  { name: 'Pongal', emoji: '🍲', diet: 'veg', tags: ['light'], s: 'b', ing: 'rice, moong dal, ghee, pepper, cumin' },
+  { name: 'Egg bhurji & toast', emoji: '🍳', diet: 'egg', tags: ['protein'], s: 'bd', ing: 'eggs, onion, tomato, green chilli, bread' },
+  { name: 'Masala omelette', emoji: '🥚', diet: 'egg', tags: ['protein', 'light'], s: 'b', ing: 'eggs, onion, tomato, coriander' },
+  { name: 'Oats with fruit', emoji: '🥣', diet: 'veg', tags: ['light'], s: 'b', ing: 'oats, milk, banana, honey' },
+  { name: 'Sprouts salad', emoji: '🥗', diet: 'veg', tags: ['protein', 'light'], s: 'bs', ing: 'moong sprouts, onion, tomato, cucumber, lemon' },
+  { name: 'Dal rice', emoji: '🍛', diet: 'veg', tags: [], s: 'ld', ing: 'toor dal, rice, tomato, onion, ghee' },
+  { name: 'Rajma chawal', emoji: '🫘', diet: 'veg', tags: ['protein'], s: 'l', ing: 'rajma, rice, onion, tomato, ginger garlic paste' },
+  { name: 'Chole & rice', emoji: '🍛', diet: 'veg', tags: ['protein'], s: 'l', ing: 'chickpeas, rice, onion, tomato, chole masala' },
+  { name: 'Chapati & sabzi', emoji: '🫓', diet: 'veg', tags: [], s: 'ld', ing: 'wheat flour, mixed vegetables, onion, tomato' },
+  { name: 'Curd rice', emoji: '🍚', diet: 'veg', tags: ['light'], s: 'ld', ing: 'rice, curd, mustard seeds, curry leaves' },
+  { name: 'Khichdi', emoji: '🍲', diet: 'veg', tags: ['light'], s: 'd', ing: 'rice, moong dal, ghee, cumin' },
+  { name: 'Sambar rice', emoji: '🍛', diet: 'veg', tags: [], s: 'l', ing: 'rice, toor dal, sambar powder, drumstick, tamarind' },
+  { name: 'Lemon rice', emoji: '🍋', diet: 'veg', tags: ['light'], s: 'l', ing: 'rice, lemon, peanuts, curry leaves, turmeric' },
+  { name: 'Veg pulao & raita', emoji: '🥘', diet: 'veg', tags: [], s: 'ld', ing: 'basmati rice, peas, carrot, beans, curd' },
+  { name: 'Palak paneer & roti', emoji: '🥬', diet: 'veg', tags: ['protein'], s: 'ld', ing: 'paneer, spinach, onion, tomato, wheat flour' },
+  { name: 'Veg biryani', emoji: '🥘', diet: 'veg', tags: [], s: 'ld', ing: 'basmati rice, mixed vegetables, onion, curd, biryani masala' },
+  { name: 'Chicken biryani', emoji: '🍗', diet: 'nonveg', tags: ['protein'], s: 'ld', ing: 'basmati rice, chicken, onion, curd, biryani masala' },
+  { name: 'Chicken curry & chapati', emoji: '🍖', diet: 'nonveg', tags: ['protein'], s: 'd', ing: 'chicken, onion, tomato, ginger garlic paste, wheat flour' },
+  { name: 'Fish curry & rice', emoji: '🐟', diet: 'nonveg', tags: ['protein'], s: 'ld', ing: 'fish, rice, coconut, tamarind, onion' },
+  { name: 'Egg curry & rice', emoji: '🥚', diet: 'egg', tags: ['protein'], s: 'ld', ing: 'eggs, onion, tomato, rice' },
+  { name: 'Paneer tikka', emoji: '🍢', diet: 'veg', tags: ['protein'], s: 'sd', ing: 'paneer, capsicum, onion, curd, tikka masala' },
+  { name: 'Masala chai', emoji: '☕', diet: 'veg', tags: [], s: 's', ing: 'tea leaves, milk, sugar, ginger' },
+  { name: 'Roasted chana', emoji: '🥜', diet: 'veg', tags: ['protein', 'light'], s: 's', ing: 'roasted chana' },
+  { name: 'Fruit bowl', emoji: '🍉', diet: 'veg', tags: ['light'], s: 'sb', ing: 'banana, apple, papaya, pomegranate' },
+  { name: 'Bhel puri', emoji: '🥗', diet: 'veg', tags: ['light'], s: 's', ing: 'puffed rice, onion, tomato, sev, chutney' },
+  { name: 'Veg sandwich', emoji: '🥪', diet: 'veg', tags: ['light'], s: 'bs', ing: 'bread, cucumber, tomato, butter, green chutney' },
+  { name: 'Peanut butter toast', emoji: '🍞', diet: 'veg', tags: ['protein'], s: 'bs', ing: 'bread, peanut butter, banana' },
+  { name: 'Grilled chicken salad', emoji: '🥗', diet: 'nonveg', tags: ['protein', 'light'], s: 'ld', ing: 'chicken breast, lettuce, cucumber, olive oil' },
+  { name: 'Pasta in tomato sauce', emoji: '🍝', diet: 'veg', tags: [], s: 'd', ing: 'pasta, tomato, garlic, olive oil, cheese' },
+];
+/* A typed name gets an emoji (and, where the word says so, a diet) without asking. Order
+   matters: "paneer bhurji" is paneer, not egg, so paneer is tested first. */
+const MEAL_GUESS = [
+  [/chicken|mutton|lamb|keema|meat|beef|pork/, '🍗', 'nonveg'], [/fish|meen|machli/, '🐟', 'nonveg'],
+  [/prawn|shrimp|jhinga/, '🍤', 'nonveg'], [/paneer|cheese/, '🧀', 'veg'],
+  [/\beggs?\b|omelet|anda|bhurji/, '🥚', 'egg'], [/salad|sprout/, '🥗', 'veg'], [/biryani|pulao|pilaf/, '🥘', ''],
+  [/dosa|paratha|roti|chapati|naan|phulka|thepla|kulcha/, '🫓', 'veg'], [/idli|appam/, '🍥', 'veg'],
+  [/oats|porridge|cereal|muesli|upma|daliya|dalia/, '🥣', 'veg'], [/dal|sabzi|sabji|rajma|chole|sambar|kadhi/, '🍛', 'veg'],
+  [/curry/, '🍛', ''], [/rice|chawal|khichdi|pongal/, '🍚', ''], [/soup|rasam|stew/, '🍲', ''],
+  [/chai|\btea\b|coffee|kaapi/, '☕', 'veg'], [/milk|lassi|buttermilk|chaas|shake|smoothie/, '🥛', 'veg'],
+  [/banana/, '🍌', 'veg'], [/apple/, '🍎', 'veg'], [/mango/, '🥭', 'veg'], [/fruit/, '🍉', 'veg'],
+  [/sandwich|toast/, '🥪', ''], [/pizza/, '🍕', ''], [/burger/, '🍔', ''], [/noodle|maggi|ramen/, '🍜', ''],
+  [/pasta|spaghetti|macaroni/, '🍝', ''], [/nuts|chana|peanut|makhana/, '🥜', 'veg'], [/wrap|roll|frankie|kathi/, '🌯', ''],
+];
+const MEAL_MIN_DAYS = 6;   // the floor Patterns and Money use: never a finding from fewer days on either side
+const ML_ICO = {
+  utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',
+  sunrise: '<path d="M12 2v7"/><path d="m4.93 10.93 1.41 1.41"/><path d="M2 18h2"/><path d="M20 18h2"/><path d="m19.07 10.93-1.41 1.41"/><path d="M22 22H2"/><path d="m8 5 4-4 4 4"/><path d="M16 18a4 4 0 0 0-8 0"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  cookie: '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>',
+  swap: '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  cart: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  tick: '<path d="M20 6 9 17l-5-5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+};
+function mlSvg(name, size, fill) {
+  size = size || 18;
+  const p = ML_ICO[name] || (typeof ICONS !== 'undefined' && ICONS[name]) || '';
+  return `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+
+/* ---- storage ---- */
+function mealPlan() { const v = safeParse(localStorage.getItem('dp.meals'), []); return Array.isArray(v) ? v.filter(x => x && x.id && x.day) : []; }
+function mealSavePlan(list) { const ok = listSave('dp.meals', list); pushState(); return ok; }
+function mealLib() { const v = safeParse(localStorage.getItem('dp.meallib'), []); return Array.isArray(v) ? v.filter(x => x && x.id && x.name) : []; }
+function mealSaveLib(list) { const ok = listSave('dp.meallib', list); pushState(); return ok; }
+function mealShop() { const v = safeParse(localStorage.getItem('dp.mealshop'), []); return Array.isArray(v) ? v.filter(x => x && x.id) : []; }
+function mealSaveShop(list) { const ok = listSave('dp.mealshop', list); pushState(); return ok; }
+/* Read by LOG_SECTIONS_DEF while the file is still loading, so: storage only, nothing declared
+   with const further down. */
+function mealsAny() { const v = safeParse(localStorage.getItem('dp.meals'), []); return Array.isArray(v) && v.length > 0; }
+function mealId(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+/* ---- names, ingredients, the library ---- */
+function mealNorm(s) { return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+function mealIngList(s) { return String(s || '').split(/[,;\n]+/).map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean).slice(0, 40); }
+/* "Onions", "onion" and "ONION" are one line on the list; "tomatoes" is "tomato". */
+function mealIngKey(s) {
+  let k = mealNorm(s);
+  if (/oes$/.test(k)) k = k.slice(0, -2); else if (k.length > 3 && /[^s]s$/.test(k)) k = k.slice(0, -1);
+  return k;
+}
+function mealGuess(name) {
+  const n = mealNorm(name);
+  for (const [re, emoji, diet] of MEAL_GUESS) if (re.test(n)) return { emoji, diet };
+  return { emoji: '🍲', diet: '' };
+}
+function mealEmojiOf(raw) {
+  const m = String(raw || '').trim().match(/^(\p{Extended_Pictographic}[\u{fe0f}\u{200d}\p{Extended_Pictographic}]*)/u);
+  return m ? m[1] : '';
+}
+function mealLibFind(name, lib) { const k = mealNorm(name); return (lib || mealLib()).find(m => mealNorm(m.name) === k) || null; }
+function mealIdeaFind(name) { const k = mealNorm(name); return MEAL_IDEAS.find(m => mealNorm(m.name) === k) || null; }
+/* The library meal behind a plan: by id, else by name (its library meal deleted on another phone). */
+function mealLibOf(p, lib) { lib = lib || mealLib(); return lib.find(m => m.id === p.lib) || mealLibFind(p.name, lib); }
+function mealIngOf(p, lib) { const m = mealLibOf(p, lib) || mealIdeaFind(p.name); return mealIngList(m && m.ing); }
+/* The library item for something picked (a library meal, an idea, a typed name): the one with
+   that name if there is one, else a new one. The caller saves `lib` when `added`. */
+function mealLibEnsure(src, lib) {
+  lib = lib || mealLib();
+  const name = String(src.name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  let m = mealLibFind(name, lib);
+  if (m) return { m, lib, added: false };
+  const g = mealGuess(name);
+  m = { id: mealId('mb'), name, emoji: src.emoji || g.emoji, diet: src.diet != null && src.diet !== '' ? src.diet : g.diet,
+    tags: Array.isArray(src.tags) ? src.tags.filter(t => MEAL_TAGS[t]) : [], ing: src.ing || '' };
+  lib.push(m);
+  return { m, lib, added: true };
+}
+/* "pick" tokens in the sheet: lib:<id>, idea:<index>, plan:<id> (a suggestion from history). */
+function mealSrc(tok) {
+  const i = String(tok).indexOf(':'), kind = String(tok).slice(0, i), v = String(tok).slice(i + 1);
+  if (kind === 'lib') return mealLib().find(m => m.id === v) || null;
+  if (kind === 'idea') return MEAL_IDEAS[+v] || null;
+  if (kind === 'plan') {
+    const p = mealPlan().find(x => x.id === v); if (!p) return null;
+    return mealLibOf(p) || { name: p.name, emoji: p.emoji, diet: p.diet, tags: p.tags, ing: (mealIdeaFind(p.name) || {}).ing || '' };
+  }
+  return null;
+}
+
+/* ---- the plan ---- */
+function mealsOn(day, slot, plan) { return (plan || mealPlan()).filter(x => x.day === day && (!slot || x.slot === slot)); }
+const ML_SLOT_ORDER = { b: 0, l: 1, d: 2, s: 3 };
+function mealBySlot(a, b) { return (ML_SLOT_ORDER[a.slot] - ML_SLOT_ORDER[b.slot]) || 0; }
+function mealAdd(day, slot, src) {
+  const r = mealLibEnsure(src);
+  if (r.added && !mealSaveLib(r.lib)) return null;
+  const plan = mealPlan(), first = !plan.length, m = r.m;
+  const item = { id: mealId('ml'), day, slot, name: m.name, emoji: m.emoji, diet: m.diet || '', tags: (m.tags || []).slice(), lib: m.id };
+  plan.push(item);
+  if (!mealSavePlan(plan)) return null;
+  // the first meal anyone plans brings "Today's meals" onto their Log (hidden until there is one)
+  if (first) { try { if (logSecHidden('meals')) setLogSecHidden('meals', false); } catch (e) {} }
+  return item;
+}
+/* Swap a planned meal for another. On the day itself or after, the old name is kept as `was`:
+   "ate the planned dinner" (the insight) means the one that was planned. `eat` marks it eaten
+   too (a swap from the Log is "I had this instead"). */
+function mealSwap(id, src, eat) {
+  const r = mealLibEnsure(src);
+  if (r.added) mealSaveLib(r.lib);
+  const plan = mealPlan(), p = plan.find(x => x.id === id), m = r.m;
+  if (!p) return false;
+  if (mealNorm(p.name) !== mealNorm(m.name) && p.day <= todayStr()) {
+    if (!p.was) p.was = p.name; else if (mealNorm(p.was) === mealNorm(m.name)) delete p.was;
+  }
+  Object.assign(p, { name: m.name, emoji: m.emoji, diet: m.diet || '', tags: (m.tags || []).slice(), lib: m.id });
+  if (eat && p.day <= todayStr()) p.eaten = true;
+  return mealSavePlan(plan);
+}
+function mealEatToggle(id) {
+  const plan = mealPlan(), p = plan.find(x => x.id === id);
+  if (!p || p.day > todayStr()) return null;   // a meal is not eaten before its day
+  if (p.eaten) delete p.eaten; else p.eaten = true;
+  return mealSavePlan(plan) ? !!p.eaten : null;
+}
+/* Copies the week before `ws` into `ws`, only into slots that are still empty there, so it can
+   never double up a meal already planned. Returns how many it added. */
+function mealCopyWeek(ws) {
+  const plan = mealPlan(), prev = addDays(ws, -7), add = [];
+  for (let i = 0; i < 7; i++) {
+    const from = addDays(prev, i), to = addDays(ws, i);
+    MEAL_SLOTS.forEach(s => {
+      if (plan.some(x => x.day === to && x.slot === s.k)) return;
+      plan.filter(x => x.day === from && x.slot === s.k).forEach(x => {
+        const c = Object.assign({}, x, { id: mealId('ml'), day: to }); delete c.eaten; delete c.was;
+        add.push(c);
+      });
+    });
+  }
+  if (!add.length) return 0;
+  return mealSavePlan(plan.concat(add)) ? add.length : 0;
+}
+/* The same meal on more days, same slot; a day that already has it is left alone. */
+function mealRepeat(id, days) {
+  const plan = mealPlan(), p = plan.find(x => x.id === id); if (!p) return 0;
+  const add = [];
+  days.forEach(d => {
+    if (d === p.day || plan.concat(add).some(x => x.day === d && x.slot === p.slot && mealNorm(x.name) === mealNorm(p.name))) return;
+    const c = Object.assign({}, p, { id: mealId('ml'), day: d }); delete c.eaten; delete c.was;
+    add.push(c);
+  });
+  if (!add.length) return 0;
+  return mealSavePlan(plan.concat(add)) ? add.length : 0;
+}
+/* Your meals for the sheet: favourites, then the most recently planned, then the ones you plan
+   most in this slot. */
+function mealLibSorted(slot) {
+  const lib = mealLib(), plan = mealPlan(), last = {}, inSlot = {};
+  plan.forEach(p => { const m = mealLibOf(p, lib); if (!m) return;
+    if (!last[m.id] || p.day > last[m.id]) last[m.id] = p.day;
+    if (p.slot === slot) inSlot[m.id] = (inSlot[m.id] || 0) + 1; });
+  return lib.slice().sort((a, b) => (!!b.fav - !!a.fav) || String(last[b.id] || '').localeCompare(String(last[a.id] || ''))
+    || ((inSlot[b.id] || 0) - (inSlot[a.id] || 0)) || a.name.localeCompare(b.name));
+}
+/* One tap for an empty slot: what you plan most there lately, else an idea for that slot that
+   changes day by day. */
+function mealSuggest(day, slot, plan) {
+  const from = addDays(day, -42), n = {}, has = new Set(mealsOn(day, null, plan).map(p => mealNorm(p.name)));
+  plan.forEach(p => { if (p.slot === slot && p.day >= from && p.day !== day && !has.has(mealNorm(p.name))) { const k = mealNorm(p.name); (n[k] = n[k] || { p, c: 0 }).c++; } });
+  const best = Object.values(n).sort((a, b) => b.c - a.c)[0];
+  if (best && best.c >= 2) return { tok: 'plan:' + best.p.id, emoji: best.p.emoji, name: best.p.name, again: true };
+  const ideas = MEAL_IDEAS.map((m, i) => ({ m, i })).filter(x => x.m.s.includes(slot) && !has.has(mealNorm(x.m.name)));
+  if (!ideas.length) return null;
+  const dn = Math.round(new Date(day + 'T12:00:00').getTime() / 864e5);
+  const x = ideas[(dn * 7 + ML_SLOT_ORDER[slot] * 3) % ideas.length];
+  return { tok: 'idea:' + x.i, emoji: x.m.emoji, name: x.m.name, again: false };
+}
+
+/* ---- the shopping list ---- */
+/* Ingredients of the meals planned for today and the next six days that are not eaten yet,
+   one line per ingredient, counted by meal ("onion ×3" = three meals need onion). */
+function mealShopDerived(plan, lib) {
+  const from = todayStr(), to = addDays(from, 6), out = new Map();
+  plan.forEach(p => {
+    if (p.eaten || !(p.day >= from && p.day <= to)) return;
+    mealIngOf(p, lib).forEach(ing => {
+      const k = mealIngKey(ing); if (!k) return;
+      let r = out.get(k);
+      if (!r) out.set(k, r = { id: 'g:' + k, name: ing, n: 0, ids: [], meals: [] });
+      if (r.ids.includes(p.id)) return;   // listed twice in one meal: one meal
+      r.n++; r.ids.push(p.id);
+      if (!r.meals.includes(p.name)) r.meals.push(p.name);
+    });
+  });
+  return [...out.values()];
+}
+function mealShopRows() {
+  const shop = mealShop(), byId = new Map(shop.map(x => [x.id, x])), rows = [];
+  mealShopDerived(mealPlan(), mealLib()).forEach(r => {
+    const rec = byId.get(r.id);
+    const covered = !!rec && Array.isArray(rec.src) && r.ids.every(i => rec.src.includes(i));
+    if (covered && rec.cleared) return;
+    rows.push({ id: r.id, name: r.name, n: r.n, meals: r.meals, ids: r.ids, done: covered && !!rec.done });
+  });
+  shop.forEach(x => { if (x.manual) rows.push({ id: x.id, name: String(x.name || ''), n: 0, meals: [], done: !!x.done, manual: true }); });
+  return rows;
+}
+/* A tick on an ingredient no meal in the next seven days needs any more goes. */
+function mealShopPrune(shop) {
+  const need = new Set(mealShopDerived(mealPlan(), mealLib()).map(r => r.id));
+  return shop.filter(x => x.manual || need.has(x.id));
+}
+function mealShopToggle(id) {
+  const row = mealShopRows().find(r => r.id === id); if (!row) return null;
+  const shop = mealShop();
+  let rec = shop.find(x => x.id === id);
+  if (row.manual) rec.done = !rec.done;
+  else if (row.done) { rec.done = false; delete rec.cleared; }
+  else { if (!rec) shop.push(rec = { id }); Object.assign(rec, { name: row.name, done: true, src: row.ids.slice() }); delete rec.cleared; }
+  return mealSaveShop(mealShopPrune(shop)) ? !!(rec.done) : null;
+}
+function mealShopAddManual(name) {
+  name = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 80); if (!name) return false;
+  const shop = mealShop();
+  shop.push({ id: mealId('ms'), name, done: false, manual: true });
+  return mealSaveShop(shop);
+}
+/* Checked items you typed go; checked items from the plan are cleared for the meals they were
+   ticked for. Returns how many went, and what to put back for Undo. */
+function mealShopClear() {
+  const done = new Set(mealShopRows().filter(r => r.done).map(r => r.id));
+  if (!done.size) return { n: 0 };
+  const before = mealShop();
+  const shop = before.map(x => Object.assign({}, x)).filter(x => !(x.manual && done.has(x.id)));
+  shop.forEach(x => { if (!x.manual && done.has(x.id)) x.cleared = true; });
+  mealSaveShop(mealShopPrune(shop));
+  return { n: done.size, before };
+}
+function mealShopText() {
+  const rows = mealShopRows().filter(r => !r.done);
+  return rows.length ? 'Shopping list\n' + rows.map(r => '• ' + r.name + (r.n > 1 ? ' ×' + r.n : '')).join('\n') : '';
+}
+
+/* ---- one honest insight ----
+   Nights after a planned dinner you marked eaten, against nights after a planned dinner you did
+   not (or swapped). Sleep the next night first, next-day mood second; the bigger effect, and
+   only past the floors: 6 days a side (MEAL_MIN_DAYS, as Patterns), 15 minutes, half a point. */
+function mealInsight() {
+  const plan = mealPlan(), today = todayStr(), ents = DB.entries(), hs = (typeof healthStore === 'function' ? healthStore() : {}) || {};
+  const din = {};
+  plan.forEach(p => { if (p.slot !== 'd' || !(p.day < today)) return;
+    din[p.day] = din[p.day] === 'ate' || (p.eaten && !p.was) ? 'ate' : 'not'; });
+  const num = v => v != null && v !== '' && !isNaN(+v) ? +v : null;
+  const sleepOf = d => { const h = hs[d] && hs[d].sleepMin != null ? hs[d].sleepMin / 60 : null; return h != null ? h : num(ents[d] && ents[d].sleepHours); };
+  const moodOf = d => num(ents[d] && ents[d].mood);
+  const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const split = valueOf => {
+    const a = [], b = [];
+    Object.keys(din).forEach(d => { const v = valueOf(addDays(d, 1)); if (v == null) return; (din[d] === 'ate' ? a : b).push(v); });
+    if (a.length < MEAL_MIN_DAYS || b.length < MEAL_MIN_DAYS) return null;
+    const diff = avg(a) - avg(b), sd = dpStd(a.concat(b)) || 1;
+    return { a, b, diff, size: Math.abs(diff) / sd, ma: avg(a), mb: avg(b) };
+  };
+  const out = [];
+  const s = split(sleepOf);
+  if (s && Math.abs(s.diff) * 60 >= 15) {
+    const min = Math.round(Math.abs(s.diff) * 60), hm = h => fmtDur(Math.round(h * 60) * 60000);
+    out.push({ size: s.size, head: `On days you ate the planned dinner, you slept ${min} min ${s.diff > 0 ? 'more' : 'less'}`,
+      body: `${hm(s.ma)} the night after ${s.a.length} planned dinners you marked eaten, vs ${hm(s.mb)} after ${s.b.length} you skipped or swapped. Your own log, not a rule: other things change on those days too.` });
+  }
+  const m = split(moodOf);
+  if (m && Math.abs(m.diff) >= 0.5) {
+    out.push({ size: m.size, head: `After a planned dinner you ate, next-day mood runs ${Math.abs(m.diff).toFixed(1)} ${m.diff > 0 ? 'higher' : 'lower'}`,
+      body: `Mood averages ${m.ma.toFixed(1)} the day after ${m.a.length} planned dinners you marked eaten, vs ${m.mb.toFixed(1)} after ${m.b.length} you skipped or swapped. Your own log, not a rule: other things change on those days too.` });
+  }
+  out.sort((x, y) => y.size - x.size);
+  return out[0] || null;
+}
+
+/* ---- the screen ---- */
+let mlWeek = null, mlDay = null, mlTab = 'plan', mlAnim = 0, mlSwipedAt = 0;
+function mealsReset() { mlWeek = weekStart(todayStr()); mlDay = todayStr(); mlTab = 'plan'; mlAnim = 0; mealSheetClose(); }
+function mealsGoDay(day) { mlWeek = weekStart(day); mlDay = day; mlTab = 'plan'; }
+function mealWeekShift(dir) {
+  mlWeek = addDays(mlWeek || weekStart(todayStr()), dir * 7);
+  mlDay = addDays(mlDay || todayStr(), dir * 7);
+  if (!(mlDay >= mlWeek && mlDay <= addDays(mlWeek, 6))) mlDay = mlWeek;
+  mlAnim = dir; renderMeals(); buzz(6);
+}
+function mealWeekday(d, len) { return new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: len || 'short' }); }
+function mealDietMark(diet) { return MEAL_DIETS[diet] ? `<span class="ml-dm ml-dm-${diet}" title="${MEAL_DIETS[diet]}" aria-label="${MEAL_DIETS[diet]}"><i></i></span>` : ''; }
+function mealMeta(m, extra) {
+  const bits = [MEAL_DIETS[m.diet], ...(m.tags || []).map(t => MEAL_TAGS[t]), extra].filter(Boolean);
+  return bits.length ? `${mealDietMark(m.diet)}<span>${bits.join(' · ')}</span>` : '';
+}
+function mealChipHTML(p, canEat) {
+  return `<div class="ml-chip ${p.eaten ? 'eaten' : ''}">
+    <button class="ml-chip-main" data-ml-item="${escapeHtml(p.id)}" aria-label="${escapeHtml(p.name)}: options">
+      <span class="ml-emo" aria-hidden="true">${escapeHtml(p.emoji || '🍲')}</span>
+      <span class="ml-chip-t"><b>${escapeHtml(p.name)}</b><span class="ml-meta">${p.eaten ? `<span class="ml-ate">Eaten</span>` : ''}${mealMeta(p)}${p.was ? `<span class="ml-was">instead of ${escapeHtml(p.was)}</span>` : ''}</span></span>
+    </button>
+    ${canEat ? `<button class="ml-eat ${p.eaten ? 'on' : ''}" data-ml-eat="${escapeHtml(p.id)}" aria-pressed="${!!p.eaten}" aria-label="${p.eaten ? 'Eaten' : 'Mark eaten'}: ${escapeHtml(p.name)}">${mlSvg('tick', 17)}</button>` : ''}
+  </div>`;
+}
+function renderMeals() {
+  const el = document.getElementById('s-meals'); if (!el) return;
+  if (!mlWeek) mealsReset();
+  document.getElementById('screen-title').textContent = 'Meals';
+  const plan = mealPlan(), today = todayStr(), thisW = weekStart(today);
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(mlWeek, i));
+  if (!days.includes(mlDay)) mlDay = days.includes(today) ? today : days[0];
+  const week = plan.filter(p => p.day >= days[0] && p.day <= days[6]);
+  const filled = new Set(week.map(p => p.day + p.slot)).size;
+  const rel = mlWeek === thisW ? 'This week' : mlWeek === addDays(thisW, 7) ? 'Next week' : mlWeek === addDays(thisW, -7) ? 'Last week' : '';
+  const shopLeft = mlTab === 'shop' || plan.length ? mealShopRows().filter(r => !r.done).length : 0;
+  document.getElementById('screen-sub').textContent = plan.length ? `${filled} of 28 meals planned ${rel ? rel.toLowerCase() : 'that week'}` : 'plan your week';
+  const anim = mlAnim > 0 ? 'ml-in-r' : mlAnim < 0 ? 'ml-in-l' : '';
+  mlAnim = 0;
+  const canCopy = filled < 28 && plan.some(p => p.day >= addDays(mlWeek, -7) && p.day < mlWeek);
+  const strip = days.map(d => {
+    const has = new Set(mealsOn(d, null, week).map(p => p.slot));
+    return `<button class="ml-dp ${d === mlDay ? 'on' : ''} ${d === today ? 'today' : ''} ${d < today ? 'past' : ''}" data-ml-day="${d}" aria-pressed="${d === mlDay}" aria-label="${escapeHtml(prettyDate(d))}${d === today ? ', today' : ''}: ${has.size} of 4 planned">
+      <span class="ml-dp-w">${escapeHtml(mealWeekday(d))}</span><span class="ml-dp-n">${+d.slice(8)}</span>
+      <span class="ml-dp-dots">${MEAL_SLOTS.map(s => `<i class="${has.has(s.k) ? 'f ml-s-' + s.k : ''}"></i>`).join('')}</span></button>`;
+  }).join('');
+  const hero = `<div class="card ml-hero">
+    <div class="ml-wk">
+      <button class="ml-wk-b" data-ml-week="-1" aria-label="Previous week">${mlSvg('chevL', 18)}</button>
+      <div class="ml-wk-t"><b>${escapeHtml(shortDate(days[0]))} – ${escapeHtml(shortDate(days[6]))}</b>
+        ${rel ? `<span>${rel}</span>` : `<button class="ml-wk-now" data-ml-week="0">Back to this week</button>`}</div>
+      <button class="ml-wk-b" data-ml-week="1" aria-label="Next week">${mlSvg('chevR', 18)}</button>
+    </div>
+    <div class="ml-strip ${anim}" id="ml-strip">${strip}</div>
+    <div class="ml-prog"><div class="ml-prog-bar"><span style="width:${Math.round(filled / 28 * 100)}%"></span></div><span>${filled}/28</span></div>
+    <div class="ml-acts">
+      ${canCopy ? `<button class="ml-act" id="ml-copy">${mlSvg('copy', 16)}<span>Copy last week</span></button>` : ''}
+    </div>
+  </div>`;
+  const tabs = `<div class="seg-row ml-tabs" role="tablist">
+    <button class="seg-btn ${mlTab === 'plan' ? 'on' : ''}" data-ml-tab="plan" role="tab" aria-selected="${mlTab === 'plan'}">Plan</button>
+    <button class="seg-btn ${mlTab === 'shop' ? 'on' : ''}" data-ml-tab="shop" role="tab" aria-selected="${mlTab === 'shop'}">Shopping list${shopLeft ? ` <span class="ml-badge">${shopLeft}</span>` : ''}</button>
+  </div>`;
+  el.innerHTML = hero + tabs + (mlTab === 'shop' ? mealShopHTML() : mealDayHTML(days, plan, week));
+}
+function mealDayHTML(days, plan, week) {
+  const today = todayStr(), d = mlDay, canEat = d <= today;
+  const items = mealsOn(d, null, week);
+  const eaten = items.filter(p => p.eaten).length;
+  const day = `<div class="card ml-day">
+    <div class="ml-day-h"><div><b>${escapeHtml(mealWeekday(d, 'long'))}</b><span>${escapeHtml(shortDate(d))}</span></div>
+      ${d === today ? `<span class="ml-pill">${items.length ? `${eaten} of ${items.length} eaten` : 'Today'}</span>` : d < today && items.length ? `<span class="ml-pill dim">${eaten} of ${items.length} eaten</span>` : ''}</div>
+    ${MEAL_SLOTS.map(s => {
+      const its = items.filter(p => p.slot === s.k);
+      const sug = its.length ? null : mealSuggest(d, s.k, plan);
+      return `<div class="ml-slot ml-s-${s.k}">
+        <div class="ml-slot-h"><span class="ml-slot-i">${mlSvg(s.ico, 15)}</span><span class="ml-slot-l">${s.label}</span>
+          ${its.length ? `<button class="ml-slot-add" data-ml-add="${d}|${s.k}" aria-label="Add another to ${s.label}">${mlSvg('plus', 16)}</button>` : ''}</div>
+        ${its.length ? `<div class="ml-chips">${its.map(p => mealChipHTML(p, canEat)).join('')}</div>`
+          : `<div class="ml-empty"><button class="ml-empty-add" data-ml-add="${d}|${s.k}">${mlSvg('plus', 16)}<span>Add ${s.label.toLowerCase()}</span></button>
+            ${sug ? `<button class="ml-sugg" data-ml-quick="${d}|${s.k}|${escapeHtml(sug.tok)}" aria-label="Add ${escapeHtml(sug.name)}"><span class="ml-sugg-k">${sug.again ? 'Again?' : 'Try'}</span><span aria-hidden="true">${escapeHtml(sug.emoji)}</span><span class="ml-sugg-n">${escapeHtml(sug.name)}</span></button>` : ''}</div>`}
+      </div>`;
+    }).join('')}
+  </div>`;
+  const today0 = todayStr();
+  const glance = `<div class="card ml-glance">
+    <h2 class="ml-h">This week at a glance</h2>
+    <div class="ml-grid">
+      <div class="ml-grow ml-ghead" aria-hidden="true"><span></span>${MEAL_SLOTS.map(s => `<span class="ml-s-${s.k}">${s.short}</span>`).join('')}</div>
+      ${days.map(x => `<button class="ml-grow ${x === mlDay ? 'on' : ''} ${x === today0 ? 'today' : ''}" data-ml-day="${x}" aria-label="${escapeHtml(prettyDate(x))}">
+        <span class="ml-gd">${escapeHtml(mealWeekday(x))}<b>${+x.slice(8)}</b></span>
+        ${MEAL_SLOTS.map(s => { const its = mealsOn(x, s.k, week);
+          return `<span class="ml-gc ml-s-${s.k} ${its.length ? 'f' : ''} ${its.length && its.every(p => p.eaten) ? 'ate' : ''}">${its.length ? `<span class="ml-ge">${escapeHtml(its[0].emoji || '🍲')}</span>${its.length > 1 ? `<i>+${its.length - 1}</i>` : ''}` : '<span class="ml-g0"></span>'}</span>`; }).join('')}
+      </button>`).join('')}
+    </div>
+  </div>`;
+  const ins = mealInsight();
+  const insight = ins ? `<div class="card ml-ins"><span class="ml-ins-i">${mlSvg('sparkle', 18)}</span><div><b>${escapeHtml(ins.head)}</b><p>${escapeHtml(ins.body)}</p></div></div>` : '';
+  const first = !plan.length ? `<div class="card ml-first"><div class="ml-first-e" aria-hidden="true">🍛 🥗 🫓</div>
+    <b>Plan the week's food in a minute</b>
+    <p>Tap a slot, pick from ideas or type your own. Meals you plan add up to a shopping list, and on the day you can tick them off on the Log.</p></div>` : '';
+  return first + day + glance + insight;
+}
+function mealShopHTML() {
+  const rows = mealShopRows(), todo = rows.filter(r => !r.done), done = rows.filter(r => r.done);
+  todo.sort((a, b) => (!!a.manual - !!b.manual) || (b.n - a.n) || a.name.localeCompare(b.name));
+  const plan = mealPlan(), from = todayStr(), to = addDays(from, 6);
+  const upcoming = plan.filter(p => !p.eaten && p.day >= from && p.day <= to), lib = mealLib();
+  const noIng = upcoming.filter(p => !mealIngOf(p, lib).length);
+  const row = r => `<button class="ml-li ${r.done ? 'done' : ''}" data-ml-shop="${escapeHtml(r.id)}" role="checkbox" aria-checked="${r.done}">
+      <span class="ml-box" aria-hidden="true">${mlSvg('tick', 14)}</span>
+      <span class="ml-li-t"><b>${escapeHtml(r.name)}</b>${r.manual ? '<span>added by you</span>' : `<span>for ${escapeHtml(r.meals.slice(0, 3).join(', '))}${r.meals.length > 3 ? ` +${r.meals.length - 3}` : ''}</span>`}</span>
+      ${r.n > 1 ? `<span class="ml-cnt">×${r.n}</span>` : ''}</button>`;
+  const pct = rows.length ? Math.round(done.length / rows.length * 100) : 0;
+  return `<div class="card ml-shop">
+    <div class="ml-shop-h">
+      <span class="ml-shop-i">${mlSvg('cart', 20)}</span>
+      <div><b>For the next 7 days</b><span>${upcoming.length ? `from ${upcoming.length} planned meal${upcoming.length > 1 ? 's' : ''}` : 'nothing planned yet'}</span></div>
+      ${rows.length ? `<span class="ml-pill">${done.length}/${rows.length}</span>` : ''}
+    </div>
+    ${rows.length ? `<div class="ml-prog-bar ml-shop-bar"><span style="width:${pct}%"></span></div>` : ''}
+    <div class="ml-shop-add"><input type="text" id="ml-shop-in" placeholder="Add an item…" autocomplete="off" maxlength="80" enterkeyhint="done">
+      <button class="btn btn-primary btn-sm" id="ml-shop-add">Add</button></div>
+    ${rows.length ? `<div class="ml-list">${todo.map(row).join('')}</div>
+      ${done.length ? `<div class="ml-list-sub">In the bag · ${done.length}</div><div class="ml-list">${done.map(row).join('')}</div>` : ''}
+      <div class="ml-shop-foot">
+        ${done.length ? `<button class="btn btn-ghost btn-sm" id="ml-shop-clear">Clear ${done.length} checked</button>` : ''}
+        ${todo.length ? `<button class="btn btn-ghost btn-sm" id="ml-shop-copy">${mlSvg('copy', 15)} Copy list</button>` : ''}
+      </div>`
+    : `<div class="ml-shop-empty"><b>Your list fills itself</b><p>Plan meals for the next 7 days and their ingredients add up here, counted, like “onion ×3”. Ideas come with ingredients; for your own meals, tap one and choose Edit.</p></div>`}
+    ${noIng.length ? `<p class="ml-shop-note">${noIng.length} planned meal${noIng.length > 1 ? 's have' : ' has'} no ingredients yet (${escapeHtml([...new Set(noIng.map(p => p.name))].slice(0, 3).join(', '))}). Tap a meal on the plan ▸ Edit to add them.</p>` : ''}
+  </div>`;
+}
+
+/* ---- the Log section: "Today's meals" ---- */
+function mealsLogHTML(day) { return `<div id="ml-log-slot">${mealsLogCard(day)}</div>`; }
+function mealsLogCard(day) {
+  const today = todayStr(), isToday = day === today, canEat = day <= today;
+  const items = mealsOn(day).sort(mealBySlot), eaten = items.filter(p => p.eaten).length;
+  const open = MEAL_SLOTS.filter(s => !items.some(p => p.slot === s.k));
+  const head = `<h2 class="h2-icon"><span class="hicon">${mlSvg('utensils', 18)}</span><span>${isToday ? "Today's meals" : 'Meals'}</span>
+    <span class="hint">${items.length ? (canEat ? `${eaten} of ${items.length} eaten` : `${items.length} planned`) : 'nothing planned'}</span></h2>`;
+  const rows = items.map(p => {
+    const slot = MEAL_SLOTS.find(s => s.k === p.slot) || MEAL_SLOTS[0];
+    return `<div class="ml-lrow ml-s-${p.slot} ${p.eaten ? 'eaten' : ''}">
+      <span class="ml-emo" aria-hidden="true">${escapeHtml(p.emoji || '🍲')}</span>
+      <span class="ml-lt"><b>${escapeHtml(p.name)}</b><span>${slot.label}${p.was ? ` · instead of ${escapeHtml(p.was)}` : ''}</span></span>
+      ${canEat ? `<button class="ml-ibtn" data-ml-swap="${escapeHtml(p.id)}" aria-label="Had something else instead of ${escapeHtml(p.name)}">${mlSvg('swap', 17)}</button>
+      <button class="ml-eat ${p.eaten ? 'on' : ''}" data-ml-eat="${escapeHtml(p.id)}" aria-pressed="${!!p.eaten}" aria-label="${p.eaten ? 'Eaten' : 'Mark eaten'}: ${escapeHtml(p.name)}">${mlSvg('tick', 17)}</button>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="card ml-log">${head}
+    ${items.length ? `<div class="ml-prog-bar ml-log-bar"><span style="width:${Math.round(eaten / items.length * 100)}%"></span></div><div class="ml-lrows">${rows}</div>`
+      : `<p class="ml-log-none">Nothing planned for ${isToday ? 'today' : 'this day'} yet.</p>`}
+    <div class="ml-log-foot">${open.map(s => `<button class="ml-log-add" data-ml-add="${day}|${s.k}">${mlSvg('plus', 14)}${s.label}</button>`).join('')}
+      <button class="ml-log-open" data-ml-open="${day}">Planner ›</button></div>
+  </div>`;
+}
+
+/* ---- the bottom sheet: add, a meal's options, edit a meal, repeat on… ---- */
+let mlSheet = null;
+function mealSheetIsOpen() { const el = document.getElementById('ml-sheet'); return !!(el && el.classList.contains('on')); }
+function mealSheetClose() { mlSheet = null; const el = document.getElementById('ml-sheet'); if (el) { el.classList.remove('on'); el.innerHTML = ''; } }
+/* Back from edit or repeat returns to where it came from; from anything else it closes. */
+function mealSheetBack() { if (mlSheet && mlSheet.back) { mlSheet = mlSheet.back; mealSheetRender(); } else mealSheetClose(); }
+function mealSheetOpen(state) {
+  mlSheet = state;
+  let el = document.getElementById('ml-sheet');
+  if (!el) { el = document.createElement('div'); el.id = 'ml-sheet'; el.className = 'sharesheet ml-scrim'; document.body.appendChild(el); }
+  mealSheetRender();
+  el.classList.add('on');
+}
+function mealSlotLabel(k) { return (MEAL_SLOTS.find(s => s.k === k) || MEAL_SLOTS[0]).label; }
+function mealDayLabel(d) { const t = todayStr(); return d === t ? 'Today' : d === addDays(t, 1) ? 'Tomorrow' : d === addDays(t, -1) ? 'Yesterday' : prettyDate(d); }
+function mealSheetRender() {
+  const el = document.getElementById('ml-sheet'); if (!el || !mlSheet) return;
+  const s = mlSheet, x = `<button class="ml-x" id="ml-x" aria-label="Close">${mlSvg('x', 18)}</button>`;
+  let inner = '';
+  if (s.mode === 'add') {
+    const swapOf = s.swap ? mealPlan().find(p => p.id === s.swap) : null;
+    inner = `<div class="ml-sh-h">${s.back ? `<button class="ml-x" data-ml-back aria-label="Back">${mlSvg('chevL', 18)}</button>` : ''}
+        <div class="ml-sh-t"><b>${swapOf ? `Swap ${escapeHtml(swapOf.name)}` : `Add to ${escapeHtml(mealDayLabel(s.day))}`}</b>
+        <span>${swapOf ? (s.eat ? 'Pick what you had instead' : `${escapeHtml(mealDayLabel(swapOf.day))} · ${mealSlotLabel(swapOf.slot)}`) : 'Pick a meal, or type a new one'}</span></div>${x}</div>
+      ${swapOf ? '' : `<div class="ml-slots" role="radiogroup" aria-label="Meal">${MEAL_SLOTS.map(o => `<button class="ml-slotb ml-s-${o.k} ${o.k === s.slot ? 'on' : ''}" data-ml-slot="${o.k}" role="radio" aria-checked="${o.k === s.slot}">${mlSvg(o.ico, 14)}${o.label}</button>`).join('')}</div>`}
+      <label class="ml-q">${mlSvg('search', 17)}<input type="search" id="ml-q" placeholder="Search or type a new meal…" autocomplete="off" maxlength="60" enterkeyhint="done" value="${escapeHtml(s.q || '')}"></label>
+      <div class="ml-filters">${[['all', 'All'], ['veg', 'Veg'], ['egg', 'Egg'], ['nonveg', 'Non-veg'], ['light', 'Light'], ['protein', 'Protein']].map(([k, l]) =>
+        `<button class="ml-f ${(s.f || 'all') === k ? 'on' : ''}" data-ml-filter="${k}">${MEAL_DIETS[k] ? mealDietMark(k) : ''}${l}</button>`).join('')}</div>
+      <div id="ml-res">${mealResultsHTML()}</div>`;
+  } else if (s.mode === 'item') {
+    const p = mealPlan().find(i => i.id === s.id);
+    if (!p) { mealSheetClose(); return; }
+    const ing = mealIngOf(p, mealLib()), canEat = p.day <= todayStr();
+    inner = `<div class="ml-sh-h"><div class="ml-sh-t"><b>${escapeHtml(mealDayLabel(p.day))} · ${mealSlotLabel(p.slot)}</b></div>${x}</div>
+      <div class="ml-it">
+        <span class="ml-it-e ml-s-${p.slot}" aria-hidden="true">${escapeHtml(p.emoji || '🍲')}</span>
+        <div class="ml-it-t"><b>${escapeHtml(p.name)}</b><span class="ml-meta">${mealMeta(p)}${p.was ? `<span class="ml-was">instead of ${escapeHtml(p.was)}</span>` : ''}</span></div>
+      </div>
+      ${ing.length ? `<div class="ml-ing">${ing.map(i => `<span>${escapeHtml(i)}</span>`).join('')}</div>` : `<p class="ml-sh-note">No ingredients yet. Add them with Edit and they go on your shopping list.</p>`}
+      <div class="ml-grid2">
+        ${canEat ? `<button class="ml-big ${p.eaten ? 'on' : ''}" data-ml-act="eat">${mlSvg('tick', 20)}<span>${p.eaten ? 'Eaten' : 'Mark eaten'}</span></button>` : ''}
+        <button class="ml-big" data-ml-act="swap">${mlSvg('swap', 20)}<span>Swap</span></button>
+        <button class="ml-big" data-ml-act="repeat">${mlSvg('repeat', 20)}<span>Repeat on…</span></button>
+        <button class="ml-big" data-ml-act="edit">${mlSvg('pencil', 20)}<span>Edit meal</span></button>
+      </div>
+      <button class="ml-remove" data-ml-act="remove">${mlSvg('trash', 16)} Remove from ${p.day === todayStr() ? 'today' : escapeHtml(prettyDate(p.day))}</button>`;
+  } else if (s.mode === 'repeat') {
+    const p = mealPlan().find(i => i.id === s.id);
+    if (!p) { mealSheetClose(); return; }
+    const ws = weekStart(p.day), plan = mealPlan(), pick = new Set(s.pick || []);
+    const has = d => d === p.day || plan.some(x => x.day === d && x.slot === p.slot && mealNorm(x.name) === mealNorm(p.name));
+    const week = (start, label) => `<div class="ml-rp-l">${label}</div><div class="ml-rp">${[0, 1, 2, 3, 4, 5, 6].map(i => { const d = addDays(start, i), h = has(d);
+      return `<button class="ml-rd ${h ? 'has' : ''} ${pick.has(d) ? 'on' : ''} ${d < todayStr() ? 'past' : ''}" data-ml-rday="${d}" ${h ? 'disabled aria-disabled="true"' : ''} aria-pressed="${pick.has(d)}" aria-label="${escapeHtml(prettyDate(d))}${h ? ', already planned' : ''}">
+        <span>${escapeHtml(mealWeekday(d, 'narrow'))}</span><b>${+d.slice(8)}</b>${h ? `<i>${mlSvg('tick', 11)}</i>` : ''}</button>`; }).join('')}</div>`;
+    inner = `<div class="ml-sh-h"><button class="ml-x" data-ml-back aria-label="Back">${mlSvg('chevL', 18)}</button>
+        <div class="ml-sh-t"><b>Repeat ${escapeHtml(p.emoji || '')} ${escapeHtml(p.name)}</b><span>${mealSlotLabel(p.slot)} on…</span></div>${x}</div>
+      ${week(ws, ws === weekStart(todayStr()) ? 'This week' : `Week of ${escapeHtml(shortDate(ws))}`)}
+      ${week(addDays(ws, 7), 'The week after')}
+      <div class="ml-rq"><button class="ml-f" data-ml-rquick="week">Next 7 days</button><button class="ml-f" data-ml-rquick="wkdays">Weekdays</button><button class="ml-f" data-ml-rquick="none">None</button></div>
+      <button class="btn btn-primary ml-go" id="ml-repeat-go" ${pick.size ? '' : 'disabled'}>${pick.size ? `Repeat on ${pick.size} day${pick.size > 1 ? 's' : ''}` : 'Pick days'}</button>`;
+  } else if (s.mode === 'edit') {
+    const m = s.lib ? mealLib().find(i => i.id === s.lib) : null;
+    if (s.lib && !m) { mealSheetBack(); return; }
+    const ed = s.ed || (s.ed = { diet: m ? m.diet || '' : '', tags: m ? (m.tags || []).slice() : [] });
+    inner = `<div class="ml-sh-h">${s.back ? `<button class="ml-x" data-ml-back aria-label="Back">${mlSvg('chevL', 18)}</button>` : ''}
+        <div class="ml-sh-t"><b>${m ? 'Edit meal' : 'New meal'}</b><span>Changes reach every plan from today on</span></div>${x}</div>
+      <div class="ml-ed-row"><input type="text" id="ml-ed-emoji" class="ml-ed-emoji" maxlength="8" aria-label="Emoji" value="${escapeHtml(m ? m.emoji : (s.name ? mealGuess(s.name).emoji : '🍲'))}">
+        <input type="text" id="ml-ed-name" maxlength="60" placeholder="Meal name" aria-label="Meal name" value="${escapeHtml(m ? m.name : s.name || '')}"></div>
+      <div class="ml-ed-l">Type</div>
+      <div class="ml-filters ml-ed-chips">${[['veg', 'Veg'], ['egg', 'Egg'], ['nonveg', 'Non-veg'], ['', 'Not set']].map(([k, l]) =>
+        `<button class="ml-f ${ed.diet === k ? 'on' : ''}" data-ml-diet="${k}" aria-pressed="${ed.diet === k}">${mealDietMark(k)}${l}</button>`).join('')}</div>
+      <div class="ml-ed-l">Tags <span>tap any that fit</span></div>
+      <div class="ml-filters ml-ed-chips">${Object.keys(MEAL_TAGS).map(k => `<button class="ml-f ${ed.tags.includes(k) ? 'on' : ''}" data-ml-tag="${k}" aria-pressed="${ed.tags.includes(k)}">${MEAL_TAGS[k]}</button>`).join('')}</div>
+      <div class="ml-ed-l">Ingredients <span>comma-separated, for the shopping list</span></div>
+      <textarea id="ml-ed-ing" rows="3" placeholder="e.g. rice, toor dal, tomato, onion">${escapeHtml(m ? m.ing || '' : '')}</textarea>
+      <div class="ml-ed-btns"><button class="btn btn-primary" id="ml-ed-save">Save</button>
+        ${m ? `<button class="btn btn-ghost" id="ml-ed-fav">${mlSvg('star', 16, !!m.fav)} ${m.fav ? 'Favourite' : 'Add to favourites'}</button>` : ''}</div>
+      ${m ? `<button class="ml-remove" id="ml-ed-del">${mlSvg('trash', 16)} Delete from your meals</button><p class="ml-sh-note">Deleting keeps the days it is already planned on.</p>` : ''}`;
+  }
+  el.innerHTML = `<div class="ml-card" role="dialog" aria-modal="true" aria-label="Meals"><div class="ml-grip" aria-hidden="true"></div>${inner}</div>`;
+}
+function mealResultsHTML() {
+  const s = mlSheet; if (!s) return '';
+  const q = mealNorm(s.q), f = s.f || 'all';
+  const ok = m => (!q || mealNorm(m.name).includes(q) || mealNorm(m.ing).includes(q))
+    && (f === 'all' || (MEAL_DIETS[f] ? m.diet === f : (m.tags || []).includes(f)));
+  const lib = mealLibSorted(s.slot || 'b'), names = new Set(lib.map(m => mealNorm(m.name)));
+  const mine = lib.filter(ok);
+  const ideas = MEAL_IDEAS.map((m, i) => ({ m, i })).filter(x => !names.has(mealNorm(x.m.name)) && ok(x.m))
+    .sort((a, b) => (+b.m.s.includes(s.slot || 'b') - +a.m.s.includes(s.slot || 'b')) || a.i - b.i);
+  const exact = q && (lib.some(m => mealNorm(m.name) === q) || MEAL_IDEAS.some(m => mealNorm(m.name) === q));
+  const g = q ? mealGuess(s.q) : null;
+  const newBtn = q && !exact ? `<button class="ml-new" data-ml-new><span class="ml-emo" aria-hidden="true">${escapeHtml(g.emoji)}</span>
+    <span class="ml-chip-t"><b>Add “${escapeHtml(String(s.q).trim())}”</b><span class="ml-meta"><span>new meal · saved to your meals</span></span></span>${mlSvg('plus', 18)}</button>` : '';
+  // a short list until you search or ask for all, so the ideas are not pushed out of sight
+  const cap = q || f !== 'all' || s.all ? 60 : 5, more = mine.length - cap;
+  const mineHTML = mine.length ? `<div class="ml-sec">Your meals</div><div class="ml-mine">${mine.slice(0, cap).map(m => `<div class="ml-row">
+      <button class="ml-pick" data-ml-pick="lib:${escapeHtml(m.id)}"><span class="ml-emo" aria-hidden="true">${escapeHtml(m.emoji || '🍲')}</span>
+        <span class="ml-chip-t"><b>${escapeHtml(m.name)}</b><span class="ml-meta">${mealMeta(m, mealIngList(m.ing).length ? mealIngList(m.ing).length + ' ingredients' : '')}</span></span></button>
+      <button class="ml-ibtn ml-fav ${m.fav ? 'on' : ''}" data-ml-fav="${escapeHtml(m.id)}" aria-pressed="${!!m.fav}" aria-label="Favourite ${escapeHtml(m.name)}">${mlSvg('star', 17, !!m.fav)}</button>
+      <button class="ml-ibtn" data-ml-edit="${escapeHtml(m.id)}" aria-label="Edit ${escapeHtml(m.name)}">${mlSvg('pencil', 16)}</button></div>`).join('')}</div>
+    ${more > 0 ? `<button class="ml-more" data-ml-all>Show all ${mine.length} of your meals</button>` : ''}` : '';
+  const ideasHTML = ideas.length ? `<div class="ml-sec">Ideas</div><div class="ml-ideas">${ideas.map(x => `<button class="ml-idea" data-ml-pick="idea:${x.i}">
+      <span class="ml-idea-e" aria-hidden="true">${x.m.emoji}</span><span class="ml-idea-n">${escapeHtml(x.m.name)}</span><span class="ml-idea-m">${mealDietMark(x.m.diet)}${x.m.tags.length ? x.m.tags.map(t => MEAL_TAGS[t]).join(' · ') : MEAL_DIETS[x.m.diet]}</span></button>`).join('')}</div>` : '';
+  return newBtn + mineHTML + ideasHTML + (!newBtn && !mineHTML && !ideasHTML ? `<p class="ml-sh-note">Nothing matches. Clear the filter, or type a name to add it.</p>` : '');
+}
+function mealPickDone(item, msg) {
+  mealSheetClose(); mealsRefresh();
+  if (item === null || item === false) { toast('Could not save — your phone storage is full', true); return; }
+  toast(msg); buzz(8);
+}
+function mealSheetPick(src) {
+  const s = mlSheet; if (!s || !src) return;
+  if (s.swap) { const ok = mealSwap(s.swap, src, s.eat); mealPickDone(ok, `Swapped for ${src.name}`); return; }
+  const item = mealAdd(s.day, s.slot, src);
+  mealPickDone(item, item ? `${src.name} · ${mealDayLabel(s.day)} ${mealSlotLabel(s.slot).toLowerCase()}` : '');
+}
+function mealSheetNew() {
+  const s = mlSheet; if (!s) return;
+  const name = String(s.q || '').trim().replace(/\s+/g, ' ').slice(0, 60); if (!name) return;
+  const src = { name };   // mealLibEnsure guesses the emoji and diet from the name
+  mealSheetPick(src);
+}
+function mealsRefresh() {
+  const on = (document.querySelector('.screen.on') || {}).id;
+  if (on === 's-meals') renderMeals();
+  else if (on === 's-today') { const slot = document.getElementById('ml-log-slot'); if (slot) slot.innerHTML = mealsLogCard(logDate); }
+}
+
+/* ---- events ---- */
+document.addEventListener('click', (ev) => {
+  const t = ev.target; if (!t || !t.closest) return;
+  const sheet = document.getElementById('ml-sheet');
+  if (sheet && sheet.classList.contains('on') && sheet.contains(t)) {
+    if (!t.closest('.ml-card') || t.closest('#ml-x')) { mealSheetClose(); return; }
+    if (t.closest('[data-ml-back]')) { mealSheetBack(); return; }
+    const s = mlSheet; if (!s) return;
+    let b;
+    if ((b = t.closest('[data-ml-slot]'))) { s.slot = b.dataset.mlSlot; mealSheetRender(); return; }
+    if ((b = t.closest('[data-ml-filter]'))) { s.f = b.dataset.mlFilter; const q = document.getElementById('ml-q'); s.q = q ? q.value : s.q;
+      sheet.querySelectorAll('[data-ml-filter]').forEach(x => x.classList.toggle('on', x === b));
+      const r = document.getElementById('ml-res'); if (r) r.innerHTML = mealResultsHTML(); return; }
+    if ((b = t.closest('[data-ml-pick]'))) { mealSheetPick(mealSrc(b.dataset.mlPick)); return; }
+    if (t.closest('[data-ml-new]')) { mealSheetNew(); return; }
+    if (t.closest('[data-ml-all]')) { s.all = true; const r = document.getElementById('ml-res'); if (r) r.innerHTML = mealResultsHTML(); return; }
+    if ((b = t.closest('[data-ml-fav]'))) {
+      const lib = mealLib(), m = lib.find(x => x.id === b.dataset.mlFav); if (!m) return;
+      if (m.fav) delete m.fav; else m.fav = true;
+      mealSaveLib(lib); buzz(6);
+      const r = document.getElementById('ml-res'); if (r) r.innerHTML = mealResultsHTML(); return;
+    }
+    if ((b = t.closest('[data-ml-edit]'))) { mlSheet = { mode: 'edit', lib: b.dataset.mlEdit, back: s }; mealSheetRender(); return; }
+    if ((b = t.closest('[data-ml-act]'))) {
+      const act = b.dataset.mlAct, plan = mealPlan(), p = plan.find(x => x.id === s.id); if (!p) { mealSheetClose(); return; }
+      if (act === 'eat') { const on = mealEatToggle(p.id); mealSheetClose(); mealsRefresh(); if (on !== null) { buzz(on ? 12 : 6); toast(on ? `${p.name} · eaten` : 'Unmarked'); } return; }
+      if (act === 'swap') { mlSheet = { mode: 'add', day: p.day, slot: p.slot, swap: p.id, q: '', f: 'all', back: s }; mealSheetRender(); return; }
+      if (act === 'repeat') { mlSheet = { mode: 'repeat', id: p.id, pick: [], back: s }; mealSheetRender(); return; }
+      if (act === 'edit') {
+        let m = mealLibOf(p);
+        if (!m) { const r = mealLibEnsure(p); m = r.m; if (r.added) mealSaveLib(r.lib); }
+        if (p.lib !== m.id) { p.lib = m.id; mealSavePlan(plan); }
+        mlSheet = { mode: 'edit', lib: m.id, back: s }; mealSheetRender(); return;
+      }
+      if (act === 'remove') {
+        const before = plan.slice();
+        mealSavePlan(plan.filter(x => x.id !== p.id)); mealSheetClose(); mealsRefresh();
+        undoToast(`Removed ${p.name}`, () => { mealSavePlan(before); mealsRefresh(); });
+        return;
+      }
+    }
+    if ((b = t.closest('[data-ml-rday]'))) {
+      const pick = new Set(s.pick || []), d = b.dataset.mlRday;
+      if (pick.has(d)) pick.delete(d); else pick.add(d);
+      s.pick = [...pick]; mealSheetRender(); buzz(5); return;
+    }
+    if ((b = t.closest('[data-ml-rquick]'))) {
+      const p = mealPlan().find(x => x.id === s.id); if (!p) return;
+      // the 7 days after the meal (or after today, for a meal in the past), within the two weeks shown
+      const ws = weekStart(p.day), last = addDays(ws, 13), plan = mealPlan(), q = b.dataset.mlRquick, today = todayStr();
+      const free = d => d !== p.day && !plan.some(x => x.day === d && x.slot === p.slot && mealNorm(x.name) === mealNorm(p.name));
+      const from = p.day >= today ? p.day : addDays(today, -1);
+      const span = [1, 2, 3, 4, 5, 6, 7].map(i => addDays(from, i)).filter(d => d <= last && free(d));
+      s.pick = q === 'none' ? [] : q === 'week' ? span
+        : span.filter(d => { const g = new Date(d + 'T00:00:00').getDay(); return g !== 0 && g !== 6; });
+      mealSheetRender(); return;
+    }
+    if (t.closest('#ml-repeat-go')) {
+      const p = mealPlan().find(x => x.id === s.id), n = mealRepeat(s.id, s.pick || []);
+      mealSheetClose(); mealsRefresh();
+      if (n) { toast(`${p ? p.name : 'Meal'} on ${n} more day${n > 1 ? 's' : ''}`); buzz(10); }
+      return;
+    }
+    if ((b = t.closest('[data-ml-diet]'))) { s.ed.diet = b.dataset.mlDiet; sheet.querySelectorAll('[data-ml-diet]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); return; }
+    if ((b = t.closest('[data-ml-tag]'))) { const k = b.dataset.mlTag, i = s.ed.tags.indexOf(k); if (i >= 0) s.ed.tags.splice(i, 1); else s.ed.tags.push(k); b.classList.toggle('on', i < 0); b.setAttribute('aria-pressed', i < 0); return; }
+    if (t.closest('#ml-ed-fav')) {
+      const lib = mealLib(), m = lib.find(x => x.id === s.lib); if (!m) return;
+      if (m.fav) delete m.fav; else m.fav = true;
+      mealSaveLib(lib); buzz(6);
+      const keep = { name: document.getElementById('ml-ed-name').value, emoji: document.getElementById('ml-ed-emoji').value, ing: document.getElementById('ml-ed-ing').value };
+      mealSheetRender();
+      ['name', 'emoji', 'ing'].forEach(k => { const i = document.getElementById('ml-ed-' + k); if (i) i.value = keep[k]; });
+      return;
+    }
+    if (t.closest('#ml-ed-save')) { mealEditSave(); return; }
+    if (t.closest('#ml-ed-del')) {
+      const lib = mealLib(), m = lib.find(x => x.id === s.lib); if (!m) return;
+      if (!confirm(`Delete “${m.name}” from your meals? Days it is already planned on keep it.`)) return;
+      mealSaveLib(lib.filter(x => x.id !== m.id));
+      const back = s.back && s.back.mode === 'add' ? s.back : null;
+      if (back) { mlSheet = back; mealSheetRender(); } else { mealSheetClose(); mealsRefresh(); }
+      toast(`Deleted ${m.name}`); return;
+    }
+    return;
+  }
+  let b;
+  if ((b = t.closest('[data-ml-eat]'))) {
+    const on = mealEatToggle(b.dataset.mlEat);
+    if (on !== null) { buzz(on ? 12 : 6); mealsRefresh(); }
+    return;
+  }
+  if ((b = t.closest('[data-ml-add]'))) { const [day, slot] = b.dataset.mlAdd.split('|'); mealSheetOpen({ mode: 'add', day, slot, q: '', f: 'all' }); return; }
+  if ((b = t.closest('[data-ml-swap]'))) { const p = mealPlan().find(x => x.id === b.dataset.mlSwap); if (p) mealSheetOpen({ mode: 'add', day: p.day, slot: p.slot, swap: p.id, eat: true, q: '', f: 'all' }); return; }
+  if ((b = t.closest('[data-ml-open]'))) { navigateTo('meals'); mealsGoDay(b.dataset.mlOpen); renderMeals(); return; }
+  if (!document.getElementById('s-meals') || !document.getElementById('s-meals').classList.contains('on')) return;
+  if ((b = t.closest('[data-ml-week]'))) { const v = +b.dataset.mlWeek; if (v) mealWeekShift(v); else { mlWeek = weekStart(todayStr()); mlDay = todayStr(); renderMeals(); } return; }
+  if ((b = t.closest('[data-ml-day]'))) {
+    if (Date.now() - mlSwipedAt < 400) return;   // the tap that ended a swipe
+    mlDay = b.dataset.mlDay; renderMeals(); buzz(4);
+    if (b.classList.contains('ml-grow')) { const d = document.querySelector('#s-meals .ml-day'); if (d) d.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+    return;
+  }
+  if ((b = t.closest('[data-ml-tab]'))) { mlTab = b.dataset.mlTab; renderMeals(); return; }
+  if ((b = t.closest('[data-ml-item]'))) { mealSheetOpen({ mode: 'item', id: b.dataset.mlItem }); return; }
+  if ((b = t.closest('[data-ml-quick]'))) {
+    const [day, slot, tok] = b.dataset.mlQuick.split('|'), src = mealSrc(tok); if (!src) return;
+    const item = mealAdd(day, slot, src);
+    if (!item) { toast('Could not save — your phone storage is full', true); return; }
+    renderMeals(); buzz(8); toast(`${src.name} · ${mealDayLabel(day)} ${mealSlotLabel(slot).toLowerCase()}`); return;
+  }
+  if (t.closest('#ml-copy')) {
+    const before = mealPlan(), n = mealCopyWeek(mlWeek);
+    renderMeals();
+    if (n) undoToast(`Copied ${n} meal${n > 1 ? 's' : ''} from last week`, () => { mealSavePlan(before); renderMeals(); });
+    else toast('Nothing to copy: every slot that was planned last week is already planned');
+    return;
+  }
+  if ((b = t.closest('[data-ml-shop]'))) { if (mealShopToggle(b.dataset.mlShop) !== null) { buzz(6); renderMeals(); } return; }
+  if (t.closest('#ml-shop-add')) { mealShopAddFromInput(); return; }
+  if (t.closest('#ml-shop-clear')) {
+    const r = mealShopClear(); renderMeals();
+    if (r.n) undoToast(`Cleared ${r.n} item${r.n > 1 ? 's' : ''}`, () => { mealSaveShop(r.before); renderMeals(); });
+    return;
+  }
+  if (t.closest('#ml-shop-copy')) {
+    const txt = mealShopText(); if (!txt) return;
+    (async () => { try { await navigator.clipboard.writeText(txt); toast('List copied — paste it in a chat'); } catch (e) { toast('Could not copy here. Long-press to select the list instead.', true); } })();
+  }
+});
+function mealShopAddFromInput() {
+  const i = document.getElementById('ml-shop-in'); if (!i) return;
+  const v = i.value.trim(); if (!v) { i.focus(); return; }
+  if (!mealShopAddManual(v)) { toast('Could not save — your phone storage is full', true); return; }
+  renderMeals(); buzz(6);
+  const n = document.getElementById('ml-shop-in'); if (n) n.focus();
+}
+function mealEditSave() {
+  const s = mlSheet; if (!s) return;
+  const name = (document.getElementById('ml-ed-name').value || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!name) { toast('Give the meal a name', true); return; }
+  const lib = mealLib(); let m = s.lib ? lib.find(x => x.id === s.lib) : null;
+  if (lib.some(x => x !== m && mealNorm(x.name) === mealNorm(name))) { toast('You already have a meal with that name', true); return; }
+  const emoji = mealEmojiOf(document.getElementById('ml-ed-emoji').value) || (m && m.emoji) || mealGuess(name).emoji;
+  if (!m) { m = { id: mealId('mb') }; lib.push(m); }
+  Object.assign(m, { name, emoji, diet: s.ed.diet || '', tags: s.ed.tags.filter(t => MEAL_TAGS[t]), ing: mealIngList(document.getElementById('ml-ed-ing').value).join(', ') });
+  if (!mealSaveLib(lib)) { toast('Could not save — your phone storage is full', true); return; }
+  // plans from today on follow the meal's new name, emoji and type; the past stays as it was
+  const plan = mealPlan(), today = todayStr();
+  let ch = false;
+  plan.forEach(p => { if (p.lib === m.id && p.day >= today) { Object.assign(p, { name: m.name, emoji: m.emoji, diet: m.diet, tags: m.tags.slice() }); ch = true; } });
+  if (ch) mealSavePlan(plan);
+  const back = s.back && s.back.mode === 'add' ? s.back : null;
+  if (back) { mlSheet = back; mealSheetRender(); } else { mealSheetClose(); mealsRefresh(); }
+  toast(`Saved ${m.name}`);
+}
+document.addEventListener('input', (ev) => {
+  if (!ev.target || ev.target.id !== 'ml-q' || !mlSheet) return;
+  mlSheet.q = ev.target.value;
+  const r = document.getElementById('ml-res'); if (r) r.innerHTML = mealResultsHTML();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' || !ev.target) return;
+  if (ev.target.id === 'ml-shop-in') { ev.preventDefault(); mealShopAddFromInput(); return; }
+  if (ev.target.id === 'ml-q' && mlSheet) {
+    ev.preventDefault();
+    const q = mealNorm(ev.target.value); if (!q) return;
+    const lib = mealLib().find(m => mealNorm(m.name) === q), idea = MEAL_IDEAS.find(m => mealNorm(m.name) === q);
+    mlSheet.q = ev.target.value;
+    if (lib || idea) mealSheetPick(lib || idea); else mealSheetNew();
+  }
+});
+/* Swipe the week strip for the next or previous week. */
+let _mlTouch = null;
+document.addEventListener('touchstart', (ev) => {
+  const s = ev.target && ev.target.closest && ev.target.closest('#ml-strip');
+  _mlTouch = s && ev.touches && ev.touches[0] ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
+}, { passive: true });
+document.addEventListener('touchend', (ev) => {
+  if (!_mlTouch) return;
+  const st = _mlTouch, t = ev.changedTouches && ev.changedTouches[0]; _mlTouch = null;
+  if (!t) return;
+  const dx = t.clientX - st.x, dy = t.clientY - st.y;
+  if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) { mlSwipedAt = Date.now(); mealWeekShift(dx < 0 ? 1 : -1); }
+}, { passive: true });
+
+
+/* ============================================================
    ASK — a question box over the analysis this app already does.
    ------------------------------------------------------------
    NO MODEL. Deliberately. Daylog's insights are trusted because they are COMPUTED: real
@@ -15411,6 +16915,7 @@ const NAV_DEF = [
   { k: 'plans',    ico: 'list',     label: 'Plans',   adv: true, blurb: 'Checklists for anything with steps.' },
   { k: 'projects', ico: 'layers',   label: 'Projects', adv: true, blurb: 'Bigger efforts with milestones — and the hours you actually logged against them.' },
   { k: 'money',    ico: 'wallet',   label: 'Money',   adv: true, blurb: 'Accounts, spending and net worth, with patterns against your mood and sleep.' },
+  { k: 'meals',    ico: 'utensils', label: 'Meals',   adv: true, blurb: "Plan the week's meals, get the shopping list, tick off what you ate." },
   { k: 'ask',      ico: 'sparkle',  label: 'Ask',     adv: true, blurb: 'Ask questions about your own data. No AI model, works offline.' },
   { k: 'focus',    ico: 'target',   label: 'Focus',   primary: true },
   { k: 'waves',    ico: 'radio',    label: 'Waves', adv: true, blurb: 'Ambient sounds for focus.' },
@@ -15477,7 +16982,12 @@ function renderNav() {
   // synthetic Menu button — always present, opens the side drawer with everything
   const menuOn = (!primaryKeys.has(curKey) || document.getElementById('drawer')?.classList.contains('on')) ? 'on' : '';
   btns.push(`<button data-screen="__menu" class="${menuOn}"><span class="ico">${icon('menu')}</span>Menu</button>`);
-  document.getElementById('nav').innerHTML = btns.join('');
+  const navEl = document.getElementById('nav');
+  navEl.innerHTML = btns.join('');
+  // The sliding active pill (.nav::before) is placed by index, so no layout is measured.
+  const onIdx = [...navEl.children].findIndex(b => b.classList.contains('on'));
+  navEl.style.setProperty('--nav-n', btns.length); navEl.style.setProperty('--nav-i', Math.max(0, onIdx));
+  navEl.classList.toggle('no-ind', onIdx < 0);
   // Back-to-menu affordance for any screen that isn't a pinned bottom-bar tab
   const back = document.getElementById('nav-back');
   if (back) back.hidden = primaryKeys.has(curKey) || curKey === 'today';
@@ -15515,7 +17025,7 @@ function renderDrawer() {
       }).join('')}</div>` : ''}
     </div>` : '';
   document.getElementById('drawer-list').innerHTML =
-    (items.length ? `<h3 class="drawer-sec">Your tabs</h3>${items.map(row).join('')}` : '') + more;
+    (items.length ? `<h3 class="drawer-sec">Your tabs</h3>${items.map(row).join('')}` : '') + liftDrawerHTML(cur) + more;
   const st = navCfg().find(n => n.k === 'settings');
   document.getElementById('drawer-foot').innerHTML =
     `<button class="drawer-row ${cur === 'settings' || cur === 'custom' ? 'on' : ''}" data-screen="settings">
@@ -15611,6 +17121,7 @@ function handleBack() {
   if (mrd && mrd.classList.contains('on')) { mrClose(); return; }
   if (mediaViewIsOpen()) { mediaViewClose(); return; }
   if (_rec) { voiceStop(false); return; }   // back while recording saves the note, like leaving does
+  if (mealSheetIsOpen()) { mealSheetBack(); return; }   // the Meals sheet: edit/repeat step back, else it closes
   for (const id of ['tip-ask', 'rate-ask']) {   // the tip and review sheets
     const x = document.getElementById(id); if (x && x.classList.contains('on')) { x.classList.remove('on'); return; }
   }
@@ -15634,6 +17145,7 @@ function handleBack() {
   if (cur === 'custom' && customPage) { customPage = null; renderCustom(); return; }
   if (cur === 'money' && (mnAddOpen || mnAcctOpen || mnTxEdit || mnImport)) { mnAddOpen = false; mnAcctOpen = null; mnTxEdit = null; mnImport = null; renderMoney(); return; }
   if (cur === 'projects' && pjOpen) { pjOpen = null; renderProjects(); window.scrollTo(0, 0); return; }
+  if (cur === 'meals' && mlTab !== 'plan') { mlTab = 'plan'; renderMeals(); return; }
   if (cur === 'custom') { show('settings'); return; }   // hub → Settings (mirrors the on-screen back)
   if (cur === 'settings' && settingsPage) { settingsPage = null; renderSettings(); wipeAbandonIfAway(); window.scrollTo(0, 0); return; }
   if (cur === 'history' && histDay) { histDayClose(); return; }
@@ -15831,7 +17343,8 @@ function renderMore() {
 }
 
 /* ---------- Navigation ---------- */
-const RENDER = { awards: renderAwards, projects: renderProjects, money: renderMoney, ask: renderAsk, today: openToday, time: openTime, tasks: renderTasks, notes: renderNotes, plans: renderPlans, focus: renderFocus, waves: renderWaves, gym: openGym, habits: renderHabits, dash: renderDash, cal: renderCal, write: renderWrite, memories: renderMemories, history: renderHistory, settings: renderSettings, custom: renderCustom, more: renderMore, search: renderSearch };
+const RENDER = { awards: renderAwards, projects: renderProjects, money: renderMoney, ask: renderAsk, today: openToday, time: openTime, tasks: renderTasks, notes: renderNotes, plans: renderPlans, focus: renderFocus, waves: renderWaves, gym: openGym, habits: renderHabits, dash: renderDash, cal: renderCal, write: renderWrite, memories: renderMemories, lift: renderLift, history: renderHistory, settings: renderSettings, custom: renderCustom, more: renderMore, search: renderSearch };
+RENDER.meals = renderMeals;   // Meals (see the Meals block)
 function show(name) {
   // Leaving Settings abandons a half-finished delete. An in-progress irreversible action
   // must never survive navigating away and come back still armed.
@@ -15847,6 +17360,9 @@ function show(name) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('on'));
   const sec = document.getElementById('s-' + name);
   if (sec) sec.classList.add('on');
+  document.documentElement.classList.remove('lh-top');   // only the Log's hero hides the top bar title
+  // Staggered entrance, only when a screen actually opens (not on re-renders inside it).
+  if (sec && (leaving || !show._once)) { show._once = true; sec.classList.add('enter'); clearTimeout(sec._enterT); sec._enterT = setTimeout(() => sec.classList.remove('enter'), 900); }
   (RENDER[name] || (()=>{}))();
   if (sec) decorateHeaders(sec);   // swap leading header/menu emoji → clean icons app-wide
   renderNav();   // recompute bottom-bar highlight (More lights up for overflow screens)
@@ -15885,6 +17401,7 @@ function navigateTo(name) {
   if (name === 'memories') { curMem = null; memEdit = false; memLinkOpen = false; }   // Memories opens the timeline
   if (name === 'history') histDay = null;                   // History opens the list of days
   if (name === 'projects') pjOpen = null;                   // Projects opens the list
+  if (name === 'meals') mealsReset();                       // Meals opens this week, today
   _customFrom = null;
   _editFromHist = null; _dayFrom = null;
   /* Picking Settings — from the menu, a pinned tab or More — opens its HOME, not whichever
@@ -15914,6 +17431,7 @@ function escapeHtml(s) { return (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<
    user-chosen content (custom habits/activities). icon() falls back to the raw string
    (e.g. an emoji) if the name isn't in the set. */
 const ICONS = {
+  utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',   // Meals
   play: '<circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>',
   pencil:'<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -16214,7 +17732,7 @@ document.addEventListener('click', (ev) => {
    element (spotlight cutout) and explains it. ============================================================ */
 const TOUR = [
   { s: 'today', t: '.mm-card', alt: '.mm-cell', h: 'Log your day in 60 seconds', b: 'Tap your mood & energy, tick your checklist — everything saves automatically as you go.' },
-  { s: 'today', t: '#log-task-add', alt: '.task-summary', h: 'Tasks count themselves', b: 'Add tasks right here — your done/planned numbers fill in automatically. No typing counts by hand.' },
+  { s: 'today', t: '.task-slim, #log-task-add', alt: '.task-summary', h: 'Tasks count themselves', b: 'Add tasks right here — your done/planned numbers fill in automatically. No typing counts by hand.' },
   { s: 'today', t: '#health-sync', opt: true, h: 'Auto-tracking from your phone', b: 'Steps, screen time & more sync in by themselves. Pick what to track in Settings ▸ Auto-tracking.' },
   { s: 'time', t: '.act-chip', h: 'The one-tap time tracker ⭐', b: 'Tap an activity to start its timer, tap another to switch — your whole day becomes a 24-hour timeline. Tracked Sleep & Work auto-fill your Log.' },
   { s: 'dash', t: '#patterns-card', h: 'Your patterns', b: 'Daylog mines your raw data for real insights — your sleep sweet spot, which habit lifts your mood, your peak focus hours. All computed on your phone.' },

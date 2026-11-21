@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v261';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v262';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -1527,8 +1527,10 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w30',
+  v: 'w31',
   items: [
+    '🏠 <b>Home-screen widget</b> (with Play update 121) — see today at a glance and tap a face to log your mood. The tap opens Daylog with your mood saved. Long-press your home screen ▸ Widgets ▸ Daylog to add it.',
+    '🙂 <b>Log from the notification</b> — your reminders now carry three buttons, Good, Okay and Low. One tap saves your mood and opens the Log, so a whole log can start right there. On Sundays the reminder is a short look at your week: how many days you logged and your best mood day.',
     '🔔 <b>Friendlier reminders</b> — your “Log my day” reminder now says something different each day, skips today once you have logged, and opens straight on the Log. If you stop logging for a while, Daylog checks in a few times, further and further apart, and never after 30 days. Turn these off in Settings ▸ Come-back nudges.',
     '🌱 <b>Lift, for heavy days</b> — log a low mood and a gentle card offers a few small things: a one-minute guided breath, a 5-4-3-2-1 grounding exercise, tiny doable actions, your own words from good days, and a place to write it out. It is in the menu any time, for any mood. If the last few days have been heavy, it shows free 24/7 support first (Tele-MANAS, 14416).',
     '🍽️ <b>Meals</b> — plan breakfast, lunch, dinner and snacks for the week, with everyday ideas built in (idli, poha, dal rice, biryani…). Your plan becomes a shopping list, and the Log gets a Today\'s meals card to tick off what you ate. Turn it on in ☰ Menu ▸ More features.',
@@ -1774,6 +1776,9 @@ function moodMeterHTML() {
       return `<button type="button" class="mm-word ${sel ? 'on' : ''}" data-mmword="${w}"
         style="${sel ? `background:${q.c};border-color:${q.c};color:#fff` : `border-color:${q.c}66`}">${w}</button>`; }).join('')}</div>
       <div class="hint mm-hint">Tap a word to tag today's entry — tap again to remove</div>`;
+  } else if (m != null && m !== '') {
+    // A mood with no energy yet (the home-screen widget's faces set mood only): say it is saved
+    head = `Mood ${moodFace(m)} saved · tap a square to add your energy too`;
   }
   return `<div class="card mm-card">
     <h2 class="h2-icon">${hicon('smile')}<span>How do you feel?</span>
@@ -2386,7 +2391,7 @@ function renderToday() {
     onthisday: () => `<div id="otd-slot">${throwbackHTML()}</div>`,
     core: () => ((coreScales || simpleRows) ? `<div class="card glance core-more">${coreScales}${simpleRows}</div>` : ''),
     moodgrid: () => moodMeterHTML(),
-    lift: () => (isToday ? liftSlotHTML() : ''),
+    lift: () => (isToday ? liftSlotHTML() + notifAskSlotHTML() : ''),
     /* No tasks: one slim "+ Add a task" row that opens up when you tap it, not a big card
        saying there is nothing here. */
     tasks: () => (tc.planned ? `<div class="card">
@@ -2965,8 +2970,9 @@ function saveDraftNow(date, d) {
   refreshStreak();
   if (date === todayStr()) checkStreakMilestone();   // full-screen reward at 3/5/7/10/14… days
   checkNewAwardsSoon(date);                          // tiered awards can land on any date edited
-  pushWidgetData();                                  // keep the (future native) home-screen widget fresh
+  pushWidgetData();                                  // keep the home-screen widget fresh (Play build 121+)
   scheduleInactivityReminder();
+  try { notifAskRefresh(); } catch (e) {}            // the one-time notification ask, after a real log
   syncEntry(date, d);
   // The autosave dot is the quietest possible "it worked" — so it must not appear when it
   // did not. safeSet has already shown the storage-full warning.
@@ -10201,6 +10207,7 @@ const BACKUP_EXCLUDED = [
   'celeb',   // which day's one-per-day celebration budget is spent — meaningless on another install
   'errlog',                            // crash log for the feedback mail, not user data
   'onboarded', 'toured', 'whatsnew',   // one-shot "seen it" flags for THIS install
+  'notifAsk',                          // the one-time notification ask; permission belongs to this device
   'lastBackup',                        // when this device last exported; restoring it misreports
   'quotaWarn',                         // storage-pressure warning state
   'sampleMeta',                        // marks which rows are seeded demo data on this install
@@ -10775,24 +10782,99 @@ document.addEventListener('click', (ev) => {
 
 function hcPlugin() { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.HealthConnect) || null; }
 /* Home-screen widget bridge. Android widgets are pure native (RemoteViews) — they can't
-   run web code — so the app pushes a small summary to the native side after every save;
-   the (future) native WidgetBridge plugin stores it in SharedPreferences and refreshes
-   the AppWidget. No-op until that plugin ships in a rebuild. */
+   run web code — so the app pushes a small summary to the native side: after every save, on
+   every open and when the app is left (widgetSync below). The native WidgetBridge plugin
+   (Play build 121+) keeps only what the widget shows and redraws it; on the web and on older
+   builds there is no plugin and this does nothing. `day` says which day the numbers are for,
+   so the widget can show a fresh day after midnight without the app running. */
 function widgetPlugin() { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.WidgetBridge) || null; }
 function pushWidgetData() {
   const w = widgetPlugin(); if (!w || !w.update) return;
   try {
-    const en = DB.entry(todayStr()) || {}; const tc = taskCounts(todayStr()); const h = healthFor(todayStr()) || {};
+    const T = todayStr(), en = DB.entry(T) || {}; const tc = taskCounts(T); const h = healthFor(T) || {};
     const run = runningSeg(); const act = run ? actById(run.act) : null;
-    w.update({
+    const p = w.update({
       streak: loggedStreak(), mood: en.mood ?? null,
+      logged: typeof loggedByHand === 'function' ? loggedByHand(en) : entryHasContent(en), day: T,
       tasksDone: tc.done, tasksPlanned: tc.planned,
       steps: h.steps ?? null, sleepMin: h.sleepMin ?? null,
       timing: act ? (act.emoji + ' ' + act.name) : null,
       updated: Date.now(),
     });
+    if (p && p.catch) p.catch(() => {});   // a rejected native call must not raise the crash sheet
   } catch (e) {}
 }
+/* ---------- The widget's one-tap mood (Play build 121+) ----------
+   the maker, 2026-11-21 (Play: daily users ≈ 16% of monthly): the widget is there to bring people
+   back each day. Tapping a face on it opens the app (the visit is the point) with that mood saved.
+   The widget cannot run this code, so a tap is queued natively with the time it happened, and
+   drained here at launch and whenever the app comes back, like the timer notification's buttons
+   (drainTimerAction). The faces are the mood grid's own columns (MM_COLS: 1 3 5 7 9) on the
+   entry's 1-10 `mood`; energy is left alone (a face says nothing about it).
+   A tap never overwrites a mood saved on that day AFTER it: a queued tap can be older than what
+   the person did since (another phone, or the app opened another way first). */
+function widgetTapsApply(list, now) {
+  now = now || Date.now();
+  const out = { any: false, saved: [], kept: [] };
+  const newest = {};   // day → its latest valid tap
+  (Array.isArray(list) ? list : []).forEach(x => {
+    if (!x || typeof x !== 'object') return;
+    out.any = true;
+    if (x.action !== 'mood') return;
+    const m = Math.round(+x.mood), at = Math.min(+x.at || 0, now);
+    if (!(m >= 1 && m <= 10) || !(at > 0)) return;
+    const d = todayStr(new Date(at));   // the day it was tapped on, even if the app opened after midnight
+    if (!newest[d] || at >= newest[d].at) newest[d] = { mood: m, at };
+  });
+  const days = Object.keys(newest).sort();
+  if (!days.length) return out;
+  flushAutosave();   // pending Log typing lands first, so it is what the tap is compared with
+  days.forEach(d => {
+    const t = newest[d], cur = DB.entry(d);
+    const has = !!cur && cur.mood != null && cur.mood !== '';
+    if (has && +cur.mood === t.mood) { out.saved.push({ date: d, mood: t.mood }); return; }   // already so: no write
+    if (has && (Date.parse(cur.updatedAt) || 0) > t.at) { out.kept.push(d); return; }       // edited after the tap
+    const nd = cur ? JSON.parse(JSON.stringify(cur)) : { habits: {} };
+    nd.mood = t.mood;
+    if (saveDraftNow(d, nd) !== false) out.saved.push({ date: d, mood: t.mood });   // the Log's own save path
+  });
+  return out;
+}
+let _widgetDraining = false, _widgetAgain = false;
+async function drainWidgetActions() {
+  const W = widgetPlugin();
+  if (!W || typeof W.consumeActions !== 'function') return;
+  if (_widgetDraining) { _widgetAgain = true; return; }
+  _widgetDraining = true;
+  try {
+    let list = [];
+    try { list = ((await W.consumeActions()) || {}).actions || []; } catch (e) { return; }
+    if (!list.length) return;
+    /* Not before onboarding: a mood saved under the welcome screen is "data", and the next open
+       would skip onboarding for good. The tap still opened the app; it can be tapped again. */
+    if (needsOnboard() || document.querySelector('#onboard.on')) return;
+    const r = widgetTapsApply(list);
+    if (!r.any) return;
+    navigateTo('today');
+    const last = r.saved[r.saved.length - 1];
+    if (last) toast('Mood saved ' + moodFace(last.mood) + (last.date === todayStr() ? '' : ' for ' + relDay(last.date).toLowerCase()));
+    else if (r.kept.includes(todayStr())) toast('Today’s mood was already set. Change it here if you like');
+  } finally {
+    _widgetDraining = false;
+    pushWidgetData();   // every open refreshes the widget, a tap or not
+    if (_widgetAgain) { _widgetAgain = false; drainWidgetActions(); }
+  }
+}
+(function widgetSync() {
+  if (!widgetPlugin()) return;   // the web, or a Play build older than 121
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pushWidgetData(); else drainWidgetActions(); });
+  // A tap while the app is already running (split screen) arrives as an event instead.
+  try { const W = widgetPlugin(), l = W.addListener && W.addListener('widgetTap', () => drainWidgetActions()); if (l && l.catch) l.catch(() => {}); } catch (e) {}
+  // Open across midnight: the widget's numbers move to the new day (it also redraws itself then).
+  let day = todayStr();
+  setInterval(() => { const t = todayStr(); if (t !== day) { day = t; pushWidgetData(); } }, 60000);
+  drainWidgetActions();   // at launch: a cold start from a widget tap
+})();
 /* Auto-tracking preferences — every tracked signal can be switched on/off in
    Settings ▸ Auto-tracking. Master `on` gates everything. Defaults: all on. */
 const AUTOTRACK_DEF = { on: true, sleep: true, steps: true, calories: true, workouts: true, hr: true, screentime: true };
@@ -13376,9 +13458,24 @@ const LOGREM_COPY = [
   ['Today’s log', 'Tick today’s habits and watch your week fill in.'],
   ['End of the day', 'What went well today? Jot it down in Daylog.'],
 ];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/* Sunday's "Log my day" is a short recap of the six days before it, from o.recent
+   ({ 'YYYY-MM-DD': mood 1-10 or null } for every day logged by hand). The plan is rebuilt on
+   every save, so the count is true when it fires: nothing can be logged without opening the app. */
+function weekRecapCopy(day, o) {
+  const recent = o.recent || {};
+  const days = [1, 2, 3, 4, 5, 6].map(k => addDays(day, -k)).filter(d => d in recent);
+  if (days.length < 2) return null;
+  let best = null;
+  days.filter(d => recent[d] != null).forEach(d => { if (!best || recent[d] > recent[best] || (recent[d] === recent[best] && d > best)) best = d; });
+  const moods = days.filter(d => recent[d] != null).length;
+  const bestTxt = best && moods >= 2 ? `, best mood on ${WEEKDAYS[new Date(best + 'T12:00:00').getDay()]}` : '';
+  return { t: 'Your week in Daylog', b: `This week: ${days.length} day${days.length === 1 ? '' : 's'} logged${bestTxt}. Log today to round it off.` };
+}
 /* Copy for one "Log my day" occurrence. `day` is the date it fires on, `o` the plan input. */
 function logReminderCopy(day, o) {
   if (!o.logDays) return { t: 'Your first log', b: 'Tap your mood and energy. That is a whole log, in under a minute.' };
+  if (o.logDays >= INSIGHT_DAYS && new Date(day + 'T12:00:00').getDay() === 0) { const r = weekRecapCopy(day, o); if (r) return r; }
   if (o.logDays < INSIGHT_DAYS) {
     const n = INSIGHT_DAYS - o.logDays;
     return { t: 'How was today?', b: `${n} more logged day${n === 1 ? '' : 's'} and Stats can show how your sleep shapes your mood.` };
@@ -13434,8 +13531,11 @@ function nudgeInput() {
   const today = todayStr();
   const lr = DB.reminders().find(isLogReminder);
   const ents = DB.entriesRO();
-  return { now: Date.now(), today, last: lastActiveDay(), loggedToday: loggedByHand(ents[today]),
-           logDays: Object.keys(ents).filter(d => loggedByHand(ents[d])).length, logTime: lr ? lr.time : null,
+  const hand = Object.keys(ents).filter(d => loggedByHand(ents[d]));
+  const recent = {}, from = addDays(today, -14);
+  hand.filter(d => d >= from).forEach(d => { const m = ents[d].mood; recent[d] = m == null || m === '' || isNaN(+m) ? null : +m; });
+  return { now: Date.now(), today, last: lastActiveDay(), loggedToday: loggedByHand(ents[today]), recent,
+           logDays: hand.length, logTime: lr ? lr.time : null,
            off: localStorage.getItem('dp.nudgeOff') === '1' };
 }
 /* Kept under its old name: every save, every app open and the Settings switch call it. Never asks
@@ -13453,24 +13553,126 @@ async function scheduleInactivityReminder() {
     const plan = nudgePlan(nudgeInput());
     if (!plan.length) return;
     await LN.schedule({ notifications: plan.map(n => ({
-      id: n.id, smallIcon: NOTIF_ICON, title: n.title, body: n.body,
-      extra: { go: 'today' }, schedule: { at: n.at, allowWhileIdle: true } })) });
+      id: n.id, smallIcon: NOTIF_ICON, title: n.title, body: n.body, actionTypeId: 'dp_log',
+      extra: { go: 'today', day: n.day }, schedule: { at: n.at, allowWhileIdle: true } })) });
   } catch (e) {}
+}
+/* Every log notification carries three mood buttons. A button opens the app (Capacitor builds
+   them as activity intents) with that mood saved, so a whole log can start from the notification.
+   Values sit in the middle of moodFace's bands: 8 🙂, 5 😐, 3 😕 (a 3 also brings up Lift). */
+const NOTIF_MOODS = [{ id: 'dp_m_8', v: 8, title: '🙂 Good' }, { id: 'dp_m_5', v: 5, title: '😐 Okay' }, { id: 'dp_m_3', v: 3, title: '😕 Low' }];
+/* Save a mood chosen outside the Log. `day` is the notification's day: today, or yesterday when
+   last night's reminder is answered after midnight; anything older lands on today. A mood already
+   set for that day is never overwritten. Returns 'saved' | 'kept'. */
+function applyNotifMood(day, v) {
+  const today = todayStr();
+  if (day !== today && day !== addDays(today, -1)) day = today;
+  flushAutosave();
+  const en = DB.entry(day);
+  if (en && en.mood != null && en.mood !== '') { navigateTo('today'); toast('Mood for ' + (day === today ? 'today' : 'yesterday') + ' was already logged'); return 'kept'; }
+  if (day === today) {
+    navigateTo('today'); loadDraft();
+    draft.mood = v; saveDraftNow(today, draft); renderToday();
+  } else {
+    const d = en ? JSON.parse(JSON.stringify(en)) : { habits: {} };
+    d.mood = v; saveDraftNow(day, d);
+    navigateTo('today');
+  }
+  toast(moodFace(v) + ' Mood saved' + (day === today ? '' : ' for yesterday') + '. Add more if you like.');
+  return 'saved';
 }
 /* A tap on a log notification opens the Log, whatever the start screen is. Capacitor keeps the
    tap event until a listener is attached, so this also works from a cold start. */
 let _nudgeTapReady = false;
+function onNudgeAction(e) {
+  const n = e && e.notification, x = n && n.extra;
+  if (!x || x.go !== 'today' || localStorage.getItem('dp.onboarded') !== '1') return;
+  const m = NOTIF_MOODS.find(k => k.id === e.actionId);
+  try {
+    if (m) applyNotifMood(x.day || todayStr(), m.v);
+    else if (e.actionId === 'tap') navigateTo('today');
+  } catch (_) {}
+}
 function setupNudgeTap() {
   if (!nativeShell() || _nudgeTapReady) return;
   try {
-    window.Capacitor.Plugins.LocalNotifications.addListener('localNotificationActionPerformed', (e) => {
-      const go = e && e.actionId === 'tap' && e.notification && e.notification.extra && e.notification.extra.go;
-      if (go === 'today' && localStorage.getItem('dp.onboarded') === '1') { try { navigateTo('today'); } catch (_) {} }
-    });
+    const LN = window.Capacitor.Plugins.LocalNotifications;
+    // writeActionGroup stores each type by id, so this leaves the timer's dp_running/dp_paused alone
+    if (LN.registerActionTypes) LN.registerActionTypes({ types: [{ id: 'dp_log', actions: NOTIF_MOODS.map(k => ({ id: k.id, title: k.title })) }] });
+    LN.addListener('localNotificationActionPerformed', onNudgeAction);
     _nudgeTapReady = true;
   } catch (e) {}
 }
 setupNudgeTap();
+
+/* ---------- Ask for notifications after the first real log ----------
+   Onboarding's reminder step was the only place that asked. Anyone who unticked it, quit
+   onboarding early, or said no to Android's prompt could never be reached again. Once, on the
+   Log, right after something is logged by hand today, a small card offers a reminder (no log
+   reminder yet) or to switch notifications on (reminder set, permission off). One answer and it
+   is gone for good: dp.notifAsk (this install only; permission belongs to the device). */
+let _notifPerm = null;   // 'granted' | 'denied' | 'prompt' | null (unknown / not native)
+async function refreshNotifPerm() {
+  if (!nativeShell()) { _notifPerm = null; return null; }
+  try { const LN = window.Capacitor.Plugins.LocalNotifications; const p = LN.checkPermissions ? await LN.checkPermissions() : null; _notifPerm = p ? p.display : null; }
+  catch (e) { _notifPerm = null; }
+  try { notifAskRefresh(); } catch (_) {}
+  return _notifPerm;
+}
+/* null = nothing to ask; 'remind' = offer a reminder; 'enable' = reminder set but it cannot ring. */
+function notifAskKind() {
+  if (!nativeShell() || _notifPerm == null) return null;
+  if (localStorage.getItem('dp.notifAsk') || localStorage.getItem('dp.onboarded') !== '1' || tourIdx !== -1) return null;
+  // the SAVED entry, not the draft: loadDraft pre-fills tracked sleep, which is not a log by hand
+  if (logDate !== todayStr() || !loggedByHand(DB.entry(todayStr()))) return null;
+  const lr = DB.reminders().find(isLogReminder);
+  if (!lr) return 'remind';
+  return _notifPerm === 'granted' ? null : 'enable';
+}
+function notifAskHTML(kind) {
+  if (kind === 'remind') return `<div class="card notif-ask">
+      <h2 class="h2-icon">${hicon('bell')}<span>Want a nudge tomorrow?</span></h2>
+      <p class="hint">One short reminder a day, at the time you pick. Change or stop it any time in Settings ▸ Reminders.</p>
+      <div class="notif-ask-row"><input type="time" id="notif-ask-time" value="21:00" aria-label="Reminder time">
+        <button class="btn btn-primary" data-notif-ask="yes">Remind me</button>
+        <button class="btn" data-notif-ask="no">No thanks</button></div></div>`;
+  if (kind === 'enable') { const lr = DB.reminders().find(isLogReminder);
+    return `<div class="card notif-ask">
+      <h2 class="h2-icon">${hicon('bell')}<span>Your reminder can't ring</span></h2>
+      <p class="hint">Notifications are off for Daylog, so "Log my day" at ${escapeHtml(lr ? lr.time : '')} stays silent.</p>
+      <div class="notif-ask-row"><button class="btn btn-primary" data-notif-ask="on">Turn on notifications</button>
+        <button class="btn" data-notif-ask="no">Not now</button></div></div>`; }
+  return '';
+}
+function notifAskSlotHTML() { const k = notifAskKind() || ''; return `<div id="notif-ask-slot" data-k="${k}">${notifAskHTML(k)}</div>`; }
+function notifAskRefresh() {
+  const s = document.getElementById('notif-ask-slot'); if (!s) return;
+  const k = notifAskKind() || ''; if (s.dataset.k === k) return;
+  s.dataset.k = k; s.innerHTML = notifAskHTML(k);
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest && ev.target.closest('[data-notif-ask]'); if (!b) return;
+  const a = b.dataset.notifAsk;
+  safeSet('dp.notifAsk', a + ':' + todayStr());
+  if (a === 'yes') {
+    const t = (document.getElementById('notif-ask-time') || {}).value || '21:00';
+    const rs = DB.reminders();
+    rs.push({ id: 'rem' + Date.now(), time: t, label: 'Log my day', enabled: true, mode: 'notify' });
+    DB.saveReminders(rs); setupReminders();   // → scheduleNativeAlarms → Android's permission prompt
+    toast('Reminder set for ' + t + ' 🔔');
+  } else if (a === 'on') {
+    try {
+      const LN = window.Capacitor.Plugins.LocalNotifications;
+      const p = await LN.requestPermissions();
+      if (p && p.display === 'granted') { setupReminders(); toast('Notifications on 🔔'); }
+      else { const FS = fullScreenPlugin(); if (FS && FS.openNotificationSettings) await FS.openNotificationSettings(); toast('Allow notifications for Daylog, then come back'); }
+    } catch (e) {}
+  }
+  await refreshNotifPerm();
+  notifAskRefresh();
+});
+refreshNotifPerm();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNotifPerm(); });
 
 /* ---------- ntfy: real background push (rings even when the app is closed) ----------
    Uses ntfy.sh scheduled delivery: we POST each upcoming reminder occurrence with a
@@ -17695,9 +17897,15 @@ try {
 /* ============================================================
    FIRST-RUN ONBOARDING — shown once to brand-new users only
    (any existing data or the dp.onboarded flag skips it).
-   Step 1 welcome → step 2 pick habits → step 3 pick activities.
-   Unpicked items are hidden via the same customize configs, so
-   everything remains changeable later in More ▸ Customize.
+   Two steps (2026-11-21; it was four): 1 welcome + the restore door →
+   2 checklist + the "Log my day" reminder → the Log, with the tour.
+   Short on purpose: every screen before the first log is one more
+   place to give up, and step 2 is where notifications are asked for —
+   the only place the app asks — so everyone who finishes passes it.
+   The look (Settings ▸ Style & appearance), the Deep log and custom
+   habits all start from sensible defaults and stay changeable later.
+   Dropped habits are hidden via the same customize configs, so
+   everything remains changeable in Settings ▸ Customize.
    ============================================================ */
 let obStep = 0;
 let obRestore = false;   // the welcome-back panel is open instead of the step
@@ -17749,18 +17957,18 @@ function needsOnboard() {
     && !Object.keys(DB.entries()).length && !DB.timelog().length
     && !DB.tasks().length && !DB.docs().length;
 }
+const OB_LAST = 1;   // index of the last onboarding step (two steps: 0 and 1)
 function renderOnboard() {
   const el = document.getElementById('onboard');
+  if (obStep > OB_LAST) obStep = OB_LAST;   // a step number from the four-step version lands on the last one
   let body = '';
   if (obStep === 0) body = `
     <div class="ob-emoji">🔥</div>
     <h1>Daylog</h1>
     <p class="ob-lead">Your whole life in one private tracker.</p>
-    <div class="ob-privacy">🔒 <b>No Google account. No sign-up. No cloud.</b><br>Your data lives only on this phone — nothing is ever uploaded.</div>
+    <div class="ob-privacy">🔒 <b>No account. No sign-up. No cloud.</b><br>Mood, habits, your day hour by hour, journal and plans, all kept on this phone.</div>
     <div class="ob-points">
-      <div>⏱ <b>Track anything</b> — habits, mood, your day hour-by-hour, gym, journal, plans.</div>
-      <div>🎨 <b>Make it yours</b> — every habit, field, workout and tab is customizable.</div>
-      <div>📦 <b>One thing to know</b> — because it's fully private, your data lives ONLY on this phone. Export a backup now and then (Settings ▸ Backup) — uninstalling the app erases everything.</div>
+      <div>📦 <b>One thing to know</b> — because it lives only on this phone, uninstalling the app erases it. Export a backup now and then (Settings ▸ Backup).</div>
     </div>
     <button class="btn btn-primary" data-ob-next>Get started</button>
     <button class="ob-restore-link" data-ob-restore>Already used Daylog? <b>Restore your data</b> →</button>`;
@@ -17786,60 +17994,47 @@ function renderOnboard() {
       <button class="btn btn-primary" id="ob-restore-pull" style="width:100%;margin-top:9px">Restore from the link</button>
     </div>
     <button class="ob-restore-link" data-ob-restore-back>← Start fresh instead</button>`;
-  if (obStep === 1) body = `
-    <h1>Pick your look</h1>
-    <p class="ob-lead">Five styles, each its own app. Tap to try one. You can change it any time in Settings.</p>
-    ${stylePickerHTML()}
-    <button class="btn btn-primary" data-ob-next>Next</button>`;
-  if (obStep === 2) body = `
-    <h1>Pick your daily habits</h1>
-    <p class="ob-lead">Tap to keep or drop, or add your own.</p>
+  /* Step 2: the checklist and the reminder on one screen. Both are already set — four habits
+     ticked, the reminder ticked at 9 pm — so finishing is one tap; changing either is optional.
+     Adding your own habit happens on the Log itself (its checklist has an add row and ideas).
+     The reminder copy used to read "People who set a daily reminder keep their streak 3x
+     longer." That number was invented — the app has no accounts, no server and no analytics,
+     so there is no population it could ever have been measured on. Never state a statistic
+     this app cannot compute. */
+  if (obStep === 1 && !obRestore) body = `
+    <h1>Make it yours</h1>
+    <p class="ob-lead">Two quick choices, both already set. Change either any time.</p>
+    <div class="ob-sec">Your daily checklist <span>tap to drop any</span></div>
     <div class="habits ob-grid">${habitCfg().map(h => `
       <div class="habit ${obHideH.has(h.key) ? '' : 'on'}" data-ob-habit="${h.key}">
         <span class="check">✓</span><span class="emoji">${h.emoji}</span><span>${escapeHtml(h.label)}</span>
       </div>`).join('')}</div>
-    <div class="task-add ob-add">
-      <input type="text" id="ob-new-habit" placeholder="Add your own… (e.g. 🌅 Wake at 6)" autocomplete="off">
-      <button class="btn btn-primary btn-sm" id="ob-add-habit">Add</button>
-    </div>
-    <p class="ob-note">You can rename, recolor, hide or add more anytime in <b>Settings ▸ Customize</b>.</p>
-    <button class="btn btn-primary" data-ob-next>Next</button>`;
-  if (obStep === 3) body = `
-    <div class="ob-emoji">⏰</div>
-    <h1>Never miss a day</h1>
-    ${/* This used to read "People who set a daily reminder keep their streak 3x longer."
-         That number was invented — the app has no accounts, no server and no analytics, so
-         there is no population it could ever have been measured on. Never state a statistic
-         this app cannot compute. */''}
-    <p class="ob-lead">A nudge at a fixed time makes it much easier to keep going.</p>
-    <div class="card" style="text-align:left">
+    <p class="ob-note ob-note-tight">Add your own on the Log, or later in <b>Settings ▸ Customize</b>.</p>
+    <div class="ob-sec">A daily reminder <span>one a day, at a time you pick</span></div>
+    <div class="card ob-rem">
       <label class="ev-alarm-row" style="margin:0 0 10px"><input type="checkbox" id="ob-rem-on" checked> Remind me to log my day</label>
-      <div class="field"><label>At</label><input type="time" id="ob-rem-time" value="21:00"></div>
+      <div class="field"><label for="ob-rem-time">At</label><input type="time" id="ob-rem-time" value="21:00"></div>
     </div>
-    <p class="ob-note">Change or add more anytime in <b>Settings ▸ Reminders</b>.</p>
-    <button class="btn btn-primary" data-ob-next>Let's go 🚀</button>`;
-  el.innerHTML = `<div class="ob-inner">${body}
+    <p class="ob-note ob-note-tight">A nudge at a set time makes it easier to keep going. Change it or add more in <b>Settings ▸ Reminders</b>.</p>
+    <button class="btn btn-primary" data-ob-next>Start logging</button>`;
+  el.innerHTML = `<div class="ob-inner${obStep === OB_LAST && !obRestore ? ' ob-last' : ''}">${body}
     ${obStep > 0 ? '<button class="ob-back" data-ob-back>← back</button>' : ''}
-    <div class="ob-dots">${[0, 1, 2, 3].map(i => `<span class="${i === obStep ? 'on' : ''}"></span>`).join('')}</div></div>`;
+    <div class="ob-dots">${Array.from({ length: OB_LAST + 1 }, (_, i) => `<span class="${i === obStep ? 'on' : ''}"></span>`).join('')}</div></div>`;
 }
 document.addEventListener('click', (ev) => {
   const el = document.getElementById('onboard');
   if (!el || !el.classList.contains('on')) return;
   const hb = ev.target.closest('[data-ob-habit]');
-  if (hb) { const k = hb.dataset.obHabit; obHideH.has(k) ? obHideH.delete(k) : obHideH.add(k); renderOnboard(); return; }
-  if (ev.target.id === 'ob-add-habit') {
-    const inp = document.getElementById('ob-new-habit'); const raw = (inp.value || '').trim(); if (!raw) return;
-    const m = raw.match(/^(\p{Extended_Pictographic}[️‍\p{Extended_Pictographic}]*)\s*(.*)$/u);
-    const cfg = habitCfg();
-    cfg.push({ key: 'ch' + Date.now(), emoji: (m && m[2]) ? m[1] : '⭐', label: (m && m[2]) ? m[2] : raw, custom: true, added: todayStr() });
-    saveHabitCfg(cfg); renderOnboard(); return;   // new item shows selected (not in obHideH)
+  if (hb) {
+    /* Re-render keeps the reminder fields as the person left them: they sit on the same step. */
+    const remOn = document.getElementById('ob-rem-on'), remT = document.getElementById('ob-rem-time');
+    const keep = remOn ? { on: remOn.checked, t: remT && remT.value } : null;
+    const k = hb.dataset.obHabit; obHideH.has(k) ? obHideH.delete(k) : obHideH.add(k); renderOnboard();
+    if (keep) { const a = document.getElementById('ob-rem-on'), b = document.getElementById('ob-rem-time'); if (a) a.checked = keep.on; if (b && keep.t) b.value = keep.t; }
+    return;
   }
-  if (ev.target.id === 'ob-add-act') {
-    const inp = document.getElementById('ob-new-act'); const name = (inp.value || '').trim(); if (!name) return;
-    const acts = DB.timeacts();
-    const em = emojiSplit(name); acts.push({ id: 'ta' + Date.now(), emoji: em.emoji, name: em.name, color: CUSTOM_ACT_COLORS[acts.length % CUSTOM_ACT_COLORS.length] });
-    DB.saveTimeacts(acts); renderOnboard(); return;
-  }
+  /* The add-your-own rows (habits, activities) left onboarding on 2026-11-21: the Log's checklist has
+     its own add row and ideas, and Settings ▸ Customize covers both. */
   if (ev.target.closest('[data-ob-restore]')) { obRestore = true; renderOnboard(); return; }
   if (ev.target.closest('[data-ob-restore-back]')) { obRestore = false; renderOnboard(); return; }
   if (ev.target.id === 'ob-restore-file-btn') { const f = document.getElementById('ob-restore-file'); if (f) f.click(); return; }
@@ -17860,7 +18055,7 @@ document.addEventListener('click', (ev) => {
   }
   if (ev.target.closest('[data-ob-back]')) { obStep = Math.max(0, obStep - 1); renderOnboard(); return; }
   if (ev.target.closest('[data-ob-next]')) {
-    if (obStep < 3) { obStep++; renderOnboard(); window.scrollTo(0, 0); const ob = document.getElementById('onboard'); if (ob) ob.scrollTop = 0; return; }
+    if (obStep < OB_LAST) { obStep++; renderOnboard(); window.scrollTo(0, 0); const ob = document.getElementById('onboard'); if (ob) ob.scrollTop = 0; return; }
     // finish: apply picks as hidden-flags in the normal customize configs
     if (obHideH.size) { const cfg = habitCfg(); cfg.forEach(h => { if (obHideH.has(h.key)) h.hidden = true; }); saveHabitCfg(cfg); }
     if (obHideA.size) {
@@ -17868,7 +18063,8 @@ document.addEventListener('click', (ev) => {
       const cust = DB.timeacts(); let ch = false; cust.forEach(a => { if (obHideA.has(a.id)) { a.hidden = true; ch = true; } }); if (ch) DB.saveTimeacts(cust);
     }
     if (obHideD.size) { const dc = deepCfg(); dc.forEach(s => { if (obHideD.has(s.id)) s.hidden = true; }); saveDeepCfg(dc); }
-    // daily-log reminder from the new onboarding step (retention: streaks live on reminders)
+    // the "Log my day" reminder from step 2. setupReminders → scheduleNativeAlarms is what makes
+    // Android ask for notification permission: the only place the app asks, so keep it here.
     const remOn = document.getElementById('ob-rem-on'), remT = document.getElementById('ob-rem-time');
     if (remOn && remOn.checked) {
       const rs = DB.reminders();
@@ -17889,30 +18085,39 @@ document.addEventListener('click', (ev) => {
    GUIDED TOUR — spotlight walkthrough of the whole app.
    Auto-starts after onboarding; replayable from Settings.
    Each step navigates to the right screen, highlights the real
-   element (spotlight cutout) and explains it. ============================================================ */
+   element (spotlight cutout) and explains it.
+   Four steps (2026-11-21; it was eight): the Log first, because a first
+   log is the point, then Time, Stats and the Menu. Skip tour is the
+   first button, and the tour always ends back on the Log. Tasks,
+   auto-tracking and health charts are found where they live.
+   ============================================================ */
 const TOUR = [
-  { s: 'today', t: '.mm-card', alt: '.mm-cell', h: 'Log your day in 60 seconds', b: 'Tap your mood & energy, tick your checklist — everything saves automatically as you go.' },
-  { s: 'today', t: '.task-slim, #log-task-add', alt: '.task-summary', h: 'Tasks count themselves', b: 'Add tasks right here — your done/planned numbers fill in automatically. No typing counts by hand.' },
-  { s: 'today', t: '#health-sync', opt: true, h: 'Auto-tracking from your phone', b: 'Steps, screen time & more sync in by themselves. Pick what to track in Settings ▸ Auto-tracking.' },
-  { s: 'time', t: '.act-chip', h: 'The one-tap time tracker ⭐', b: 'Tap an activity to start its timer, tap another to switch — your whole day becomes a 24-hour timeline. Tracked Sleep & Work auto-fill your Log.' },
-  { s: 'dash', t: '#patterns-card', h: 'Your patterns', b: 'Daylog mines your raw data for real insights — your sleep sweet spot, which habit lifts your mood, your peak focus hours. All computed on your phone.' },
-  { s: 'dash', t: '[data-dashtab="health"]', native: true, h: 'Health analytics', b: 'Steps, screen time, calories — charted and connected to your mood, so you can see what actually helps.' },
-  { s: '__menu', t: '#drawer-more-toggle', alt: '.drawer-row', h: 'Everything else lives in Menu', b: 'History and Search to reread anything you wrote, Memories, and more under “More features”. Pin any of them to the bottom bar with “Edit this menu”.' },
-  { s: 'today', t: null, h: 'You\'re all set 🔥', b: 'Make every part yours in Settings ▸ Customize. Your data stays on your phone — private, always.' },
+  { s: 'today', t: '.mm-card', alt: '.mm-cell', h: 'Start here: how is today?', b: 'Tap your mood and energy, then tick what you did. It saves as you go — that is a day logged.' },
+  { s: 'time', t: '.act-chip', h: 'The one-tap time tracker ⭐', b: 'Tap an activity to start its timer, tap another to switch — your day becomes a 24-hour timeline. Tracked Sleep and Work fill in your Log.' },
+  { s: 'dash', t: '#patterns-card', h: 'Your patterns', b: 'After about a week of logs, Daylog shows what it finds in them: your sleep sweet spot, which habit lifts your mood, your peak focus hours. Worked out on your phone.' },
+  { s: '__menu', t: '#drawer-more-toggle', alt: '.drawer-row', h: 'Everything else lives in Menu', b: 'History, Search, Memories and more under “More features”. Settings is here too: five looks to pick from, reminders, backups and Customize.' },
 ];
 let tourIdx = -1;
 function startTour() { tourIdx = 0; showTourStep(); }
+/* Every way out (Done, Skip tour, Back) lands on the Log: the tour wanders through Time,
+   Stats and the Menu, and a new person's next step is their first log. */
 function endTour() {
   tourIdx = -1; const o = document.getElementById('tour'); if (o) o.remove();
   try { closeDrawer(); } catch (_) {}
   localStorage.setItem('dp.toured', '1');
+  try { navigateTo('today'); } catch (_) {}
+}
+// The tour's last word: an invitation to the first log, or a plain sign-off once today has a mood.
+function tourEndMsg() {
+  const en = DB.entries()[todayStr()];
+  return en && en.mood != null && en.mood !== '' ? 'Enjoy Daylog 🔥' : 'Your turn: tap how today feels';
 }
 function showTourStep() {
   let st = TOUR[tourIdx];
   /* Health steps only in the Play app (the web build has no Health Connect), and a step whose
      only target is missing is skipped rather than spotlighting whatever card came first. */
   while (st && st.native && !window.Capacitor) st = TOUR[++tourIdx];
-  if (!st) { endTour(); toast('Enjoy Daylog 🔥'); return; }
+  if (!st) { endTour(); toast(tourEndMsg()); return; }
   if (st.s === '__menu') { try { openDrawer(); } catch (_) {} }
   else {
     try { closeDrawer(); } catch (_) {}
@@ -17957,10 +18162,22 @@ function renderTourOverlay(st, el) {
     <div class="tour-h">${st.h}</div>
     <div class="tour-b">${st.b}</div>
     <div class="tour-btns">
-      ${tourIdx === TOUR.length - 1 ? '' : '<button class="btn btn-ghost btn-sm" id="tour-skip">Skip</button>'}
+      ${tourIdx === TOUR.length - 1 ? '' : '<button class="btn btn-ghost btn-sm tour-skip" id="tour-skip">Skip tour</button>'}
       ${tourIdx > 0 ? '<button class="btn btn-ghost btn-sm" id="tour-back">‹ Back</button>' : ''}
       <button class="btn btn-primary btn-sm" id="tour-next">${tourIdx === TOUR.length - 1 ? 'Done 🔥' : 'Next ›'}</button>
     </div></div>`;
+  /* The card is pinned to the bottom. On a short phone it covered what it was pointing at
+     (the low-energy row of the mood grid, the Menu's "More features" row), so it moves to
+     the top whenever that covers less of the spotlight. */
+  const sp = o.querySelector('.tour-spot:not(.tour-none)'), card = o.querySelector('.tour-card');
+  if (sp && card) {
+    const s = sp.getBoundingClientRect();
+    const under = Math.max(0, s.bottom - card.getBoundingClientRect().top);
+    if (under > 0) {
+      card.classList.add('tour-card-top');
+      if (Math.max(0, card.getBoundingClientRect().bottom - s.top) >= under) card.classList.remove('tour-card-top');
+    }
+  }
 }
 document.addEventListener('click', (ev) => {
   if (ev.target.id === 'tour-next') { tourIdx++; showTourStep(); return; }

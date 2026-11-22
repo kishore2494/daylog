@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v264';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v265';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -17,8 +17,12 @@ function safeParse(raw, fb) { if (raw == null) return fb; try { const v = JSON.p
    that edits and saves keeps using DB.entries() / DB.timelog(), which return a fresh copy. */
 const _roCache = new Map();
 /* Days whose time blocks changed since the last re-sum (see timelogChangedDays). Up here, before
-   anything can save the time log, so no early save meets it uninitialised. */
+   anything can save the time log, so no early save meets it uninitialised. Kept on disk too
+   (dp.tlDirty) until a re-sum takes them: killed in the 1.5 s before the re-sum, the days a delete
+   emptied kept their old summary on every phone (a phone that never held the block has no change
+   in its log to re-sum on a pull). */
 const _tlDirty = new Set();
+function tlDirtyKept() { const v = safeParse(localStorage.getItem('dp.tlDirty'), []); return Array.isArray(v) ? v.map(String) : []; }
 function roParse(key, fb) {
   const raw = localStorage.getItem(key), c = _roCache.get(key);
   if (c && c.raw === raw) return c.v;
@@ -533,7 +537,7 @@ const DB = {
   // know — a full phone used to show "Saved 🎉" over a write that never landed.
   saveEntries(e) { const ok = safeSet('dp.entries', JSON.stringify(e)); pushState(); return ok; },
   entry(date) { return this.entries()[date] || null; },
-  putEntry(date, data) { const e = this.entries(); e[date] = data; return this.saveEntries(e); },
+  putEntry(date, data) { const e = this.entries(); entryFieldStamp(e[date], data); e[date] = data; return this.saveEntries(e); },
 
   tasks() { return safeParse(localStorage.getItem('dp.tasks'), []); },
   saveTasks(t) { const ok = listSave('dp.tasks', t); pushState(); return ok; },
@@ -574,7 +578,8 @@ const DB = {
   saveTimelog(t) {
     const before = roParse('dp.timelog', []);
     const ok = safeSet('dp.timelog', JSON.stringify(t));
-    timelogChangedDays(before, t).forEach(d => _tlDirty.add(d));   // a day emptied by a delete or a move gets re-summed too
+    const days = timelogChangedDays(before, t);   // a day emptied by a delete or a move gets re-summed too
+    if (days.size) { days.forEach(d => _tlDirty.add(d)); safeSet('dp.tlDirty', JSON.stringify([...new Set([...tlDirtyKept(), ..._tlDirty])].sort())); }
     pushState(); syncTimelog(); return ok;
   },
   timeacts() { return safeParse(localStorage.getItem('dp.timeacts'), []); },   // custom activities
@@ -733,7 +738,7 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
    Deliberately conservative: a lone zero on an auto-mirrored counter is not content, and an
    all-false habits map is not content — but a SKIP (0) is, because choosing to skip is a
    choice you tapped. */
-const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample', 'habitsAt', 'autoAt', 'lift'];   // lift: a Lift tick or a dismissed card is not a log
+const ENTRY_META = ['updatedAt', 'tasks', 'tasksPlanned', 'sample', 'habitsAt', 'autoAt', 'fieldAt', 'lift'];   // lift: a Lift tick or a dismissed card is not a log
 function entryHasContent(en) {
   if (!en) return false;
   for (const k of Object.keys(en)) {
@@ -1069,7 +1074,7 @@ function syncFailMsg(why) {
     : 'Could not reach your Sheet. Check the link ends in /exec and the script is deployed for Anyone.';
 }
 // Merge remote into local so NOTHING is lost on either device:
-//  entries  -> by date, newest updatedAt wins
+//  entries  -> by date, field by field, newest stamp wins (mergeFields / mergeHabits / mergeAuto)
 //  gym      -> by date, union of done/log
 //  tasks/notes/reminders -> union by id (adds anything this device is missing)
 /* Is a section from the sync endpoint safe to merge or adopt?
@@ -1153,6 +1158,58 @@ function mergeAuto(a, b, into) {
   if (Object.keys(at).length) into.autoAt = at; else delete into.autoAt;
   return into;
 }
+/* Every other field of the day (mood, journal, sleep, custom fields, tasks …) has a stamp of its
+   own too, fieldAt[field]. The day merge gave every shared field to the copy with the newer
+   updatedAt, and every save stores the whole day with a new one: so one habit tick or journal
+   edit on a phone that had not pulled carried its OLD mood over what was typed on the other
+   phone. And a field the newer copy lacked was filled from the older one but then counted as new
+   as the newer copy, beating a later edit on a third phone. updatedAt stays "last edited by
+   hand" for everything else that reads it. Habits have habitsAt, ENTRY_AUTO has autoAt. */
+const ENTRY_STAMPED = ['updatedAt', 'habits', 'habitsAt', 'autoAt', 'fieldAt', ...ENTRY_AUTO];
+function entryFields(...es) {
+  const out = new Set();
+  es.forEach(e => Object.keys(objOf(e)).forEach(k => { if (!ENTRY_STAMPED.includes(k)) out.add(k); }));
+  return [...out];
+}
+const sortedKeys = o => Object.keys(o).sort().reduce((x, k) => { x[k] = o[k]; return x; }, {});   // the same stamps, the same JSON on every phone
+/* At every save of a day (DB.putEntry, liftWrite): a field that changed is stamped now, a field
+   removed included, so the removal travels. Fields a save did not change keep their stamps; the
+   first save since stamps began gives them the day's old updatedAt, which stood for them until
+   now and is about to move on. Stamps come from the stored day, never from the draft being
+   saved: a draft opened earlier holds older ones. */
+function entryFieldStamp(prev, next) {
+  prev = objOf(prev);
+  const was = objOf(prev.fieldAt), at = {}, now = Date.now(), old = Date.parse(prev.updatedAt) || 1;
+  const moved = next.updatedAt !== prev.updatedAt, has = (e, k) => e[k] !== undefined;
+  entryFields(prev, next, was).forEach(k => {
+    if (has(prev, k) !== has(next, k) || canonJSON(prev[k]) !== canonJSON(next[k])) at[k] = now;
+    else if (+was[k]) at[k] = +was[k];
+    else if (moved && has(next, k)) at[k] = old;
+  });
+  if (Object.keys(at).length) next.fieldAt = sortedKeys(at); else delete next.fieldAt;
+  return next;
+}
+/* Per field, the newer stamp wins, and a newer stamp without the field removes it. A side with no
+   stamp for a field it holds (an older app version, a day not saved since the stamps) has its
+   updatedAt stand in, as in mergeAuto. A tie keeps a value rather than a gap; two values under one
+   stamp (an older app changed the field and carried the stamp along) go to the copy edited later,
+   then to the larger JSON, so both phones pick the same. */
+function mergeFields(a, b, into) {
+  a = objOf(a); b = objOf(b);
+  const ta = objOf(a.fieldAt), tb = objOf(b.fieldAt), at = {};
+  const ua = Date.parse(a.updatedAt) || 1, ub = Date.parse(b.updatedAt) || 1, has = (e, k) => e[k] !== undefined;
+  const stamp = (e, t, u, k) => +t[k] || (has(e, k) ? u : 0);
+  entryFields(a, b, ta, tb).forEach(k => {
+    const sa = stamp(a, ta, ua, k), sb = stamp(b, tb, ub, k);
+    let win = sa > sb ? a : sb > sa ? b : null;
+    if (!win && has(a, k) !== has(b, k)) win = has(a, k) ? a : b;
+    else if (!win && canonJSON(a[k]) !== canonJSON(b[k])) win = ua !== ub ? (ua > ub ? a : b) : canonJSON(a[k]) > canonJSON(b[k]) ? a : b;
+    if (win) { if (has(win, k)) into[k] = win[k]; else delete into[k]; }
+    if (+ta[k] || +tb[k]) at[k] = Math.max(sa, sb);
+  });
+  if (Object.keys(at).length) into.fieldAt = sortedKeys(at); else delete into.fieldAt;
+  return into;
+}
 /* ---------- Gym days sync tick by tick ----------
    dp.gym merged as a union: a tick on either phone was kept, so un-ticking an exercise, or
    changing what you typed against it, came back from the other phone's older copy. Every save
@@ -1210,13 +1267,13 @@ function applyRemoteState(remote) {
   let changed = false;
   let remoteBehind = false;   // this phone holds something the Sheet's copy lacks
   let tlDays = null;          // days whose time blocks this pull changed (re-summed at the end)
+  let gymDays = [];           // days whose gym ticks this pull changed (re-derived at the end)
   const skippedSections = [];
 
-  // Entries: FIELD-LEVEL merge by date. Newest updatedAt wins for shared fields, but fields
-  // present on only one side are always kept. Habits merge per habit (mergeHabits), and the
-  // fields the Time tracker and the Gym fill in by their own stamps (mergeAuto), since writing
-  // them does not move updatedAt: a stale phone's time summary or gym tick must not carry its
-  // old mood and journal over the other phone's.
+  // Entries: FIELD-LEVEL merge by date. Every field by its own stamp (mergeFields), habits per
+  // habit (mergeHabits), and the fields the Time tracker and the Gym fill in by theirs (mergeAuto):
+  // a stale phone's save of the day (a habit tick, a time summary) must not carry its old mood and
+  // journal over the other phone's. The copy edited later gives updatedAt and the key order.
   if (remote.entries && !(typeof remote.entries === 'object' && !Array.isArray(remote.entries))) skippedSections.push('entries');
   else if (remote.entries) {
     const local = DB.entries();
@@ -1230,6 +1287,7 @@ function applyRemoteState(remote) {
       // side gets none: an empty one added here made it differ from both phones' copies.
       if (l.habits || r.habits || l.habitsAt || r.habitsAt) Object.assign(merged, mergeHabits(l, r));
       mergeAuto(l, r, merged);
+      mergeFields(l, r, merged);
       const ms = JSON.stringify(merged);
       if (ms !== JSON.stringify(l)) { local[d] = merged; changed = true; }
       if (ms !== JSON.stringify(r) && canonJSON(merged) !== canonJSON(r)) remoteBehind = true;
@@ -1243,6 +1301,7 @@ function applyRemoteState(remote) {
     const local = objOf(DB.gym()), la = listMeta('dp.gymAt');
     const m = gymMerge(local, remote.gym, la, remote.gymAt, remote.touched);
     if (canonJSON(m.gym) !== canonJSON(local)) { safeSet('dp.gym', JSON.stringify(m.gym)); changed = true; }
+    gymDays = Object.keys(m.gym).filter(d => canonJSON(m.gym[d]) !== canonJSON(local[d]));
     if (canonJSON(m.at) !== canonJSON(la)) safeSet('dp.gymAt', JSON.stringify(m.at));
     if (canonJSON(m.gym) !== canonJSON(remote.gym) || canonJSON(m.at) !== canonJSON(objOf(remote.gymAt))) remoteBehind = true;
   }
@@ -1369,11 +1428,16 @@ function applyRemoteState(remote) {
   if (changed) {
     localStorage.setItem('dp.touched', String(Date.now()));
     reloadCfg();                // custom habits/activities may have changed
+    // The Log's draft may be a stale copy of a day this pull changed. With per-field stamps a save from it
+    // would delete what just came down (a missing field now travels as a removal), and syncHealth saves the
+    // draft even while the Log is not on screen. Reload it from the merged day; what was typed was flushed above.
+    loadDraft();
     // The day merge keeps the newest time summary, but it was summed from one phone's blocks:
     // re-sum each day whose blocks changed from the merged log (after reloadCfg, so activity names
     // that came down in this pull are used). Both phones then sum the same blocks to the same line,
     // so this settles instead of going back and forth.
-    if (tlDays && tlDays.size && DB.settings().syncUrl) tlDays.forEach(updateTimeSummary);
+    if (tlDays && tlDays.size && DB.settings().syncUrl) updateTimeSummaries(tlDays);
+    if (gymDays.length) gymRederive(gymDays);   // the same for the gym's count and list
     renderNav(); applyTheme();
     pushState(true);            // push the merged superset back so all devices converge
     refreshStreak(); setupReminders();
@@ -1403,7 +1467,7 @@ let trackedInfo = { sleep: null, work: null };
 function trackedHours(date, actId) {
   // ENDED segments only — a still-running timer would freeze a partial mid-day value
   // into the entry on the next autosave (e.g. deep-work stuck at 0.5h of an eventual 6h).
-  const ms = segsForDay(date).filter(x => x.seg.act === actId && x.seg.end != null).reduce((s, x) => s + (x.b - x.a), 0);
+  const ms = coveredMs(segsForDay(date).filter(x => x.seg.act === actId && x.seg.end != null));   // overlaps once
   return ms >= 60000 ? +(ms / 3600000).toFixed(2) : null;   // ignore sub-minute noise
 }
 // Sleep is special: "last night's sleep" = the FULL sleep segments that END on this date
@@ -1415,9 +1479,9 @@ function dayStartMs(ds) { return new Date(ds + 'T00:00:00').getTime(); }
 function dayEndMs(ds) { return new Date(addDays(ds, 1) + 'T00:00:00').getTime(); }
 function trackedSleepHours(date) {
   const d0 = dayStartMs(date), d1 = dayEndMs(date);
-  const ms = DB.timelog()
+  const ms = coveredMs(DB.timelog()   // the same night on two phones counts once
     .filter(s => s.act === 'sleep' && s.end != null && s.end >= d0 && s.end < d1)
-    .reduce((sum, s) => sum + Math.min(s.end - s.start, 16 * 3600000), 0);   // cap a segment at 16h (bad edits)
+    .map(s => ({ a: Math.max(s.start, s.end - 16 * 3600000), b: s.end })));   // cap a segment at 16h (bad edits)
   return ms >= 60000 ? +(ms / 3600000).toFixed(2) : null;
 }
 function fmtH(v) { return v == null ? '' : Math.floor(v) + 'h ' + Math.round((v - Math.floor(v)) * 60) + 'm'; }
@@ -1549,6 +1613,7 @@ const WHATS_NEW = {
     '🙂 <b>Log from the notification</b> — your reminders now carry three buttons, Good, Okay and Low. One tap saves your mood and opens the Log, so a whole log can start right there. On Sundays the reminder is a short look at your week: how many days you logged and your best mood day.',
     '🔔 <b>Friendlier reminders</b> — your “Log my day” reminder now says something different each day, skips today once you have logged, and opens straight on the Log. If you stop logging for a while, Daylog checks in a few times, further and further apart, and never after 30 days. Turn these off in Settings ▸ Come-back nudges.',
     '⏱️ <b>Time on two phones</b> — if you track time on two phones, the day\'s time line now adds up both phones\' blocks after they sync, and deleting a day\'s last block clears its line on both.',
+    '🔄 <b>Two phones, field by field</b> — when both phones change the same day, each part of it (mood, journal, sleep, habits…) now keeps the phone that changed it last, instead of one phone\'s whole day winning. Also fixed: Timebox\'s “now” line just after midnight, and time totals that could add up to more than 100%.',
     '🌱 <b>Lift, for heavy days</b> — log a low mood and a gentle card offers a few small things: a one-minute guided breath, a 5-4-3-2-1 grounding exercise, tiny doable actions, your own words from good days, and a place to write it out. It is in the menu any time, for any mood. If the last few days have been heavy, it shows free 24/7 support first (Tele-MANAS, 14416).',
     '🍽️ <b>Meals</b> — plan breakfast, lunch, dinner and snacks for the week, with everyday ideas built in (idli, poha, dal rice, biryani…). Your plan becomes a shopping list, and the Log gets a Today\'s meals card to tick off what you ate. Turn it on in ☰ Menu ▸ More features.',
     '\u2728 <b>A fresh look</b> \u2014 the Log opens on one panel: a greeting, your progress ring, and the sleep and deep work your phone already counted. On this day is a strip you swipe, the mood grid is a colour field, ticks pop and the tab bar floats. Stats and Habits got the same care, in all five styles.',
@@ -2968,9 +3033,11 @@ document.addEventListener('click', (ev) => {
       /* One ask per celebration, never both. The review ask comes first — it costs the user
          nothing and is worth more to the app than a few rupees. The tip is only offered on a
          celebration where the review ask has already been settled. */
+      // Settled = the shared budget of two (old card + Play's sheet) is spent, or Rate was tapped.
+      // Build 122+ never shows the old card, so its count alone never settled and the tip never came.
       const rs = rateState();
-      if (!rs.done && rs.asks < 2) setTimeout(maybeAskForReview, 450);
-      else setTimeout(maybeAskForTip, 450);
+      if (rs.done || (+rs.asks || 0) + reviewAskState().n >= 2) setTimeout(maybeAskForTip, 450);
+      else if (!reviewPlugin()) setTimeout(maybeAskForReview, 450);   // with the plugin, the sheet asks after a save
     }
   }
 });
@@ -2981,9 +3048,10 @@ function saveDraftNow(date, d) {
   // Preserve fields owned by other flows (Gym writes workoutsDone/workoutDetail, Time writes
   // timeSummary) so a Log autosave can't blindly clobber them with a stale snapshot — and their
   // stamps with them: the draft's copy is from when the day was opened, and an older stamp would
-  // let the other phone's older summary win the sync merge.
+  // let the other phone's older summary win the sync merge. Absent from the stored day means
+  // absent here too: a summary deleted since the draft was opened must not come back.
   const existing = DB.entry(date) || {};
-  [...ENTRY_AUTO, 'autoAt'].forEach(k => { if (existing[k] !== undefined) d[k] = existing[k]; });
+  [...ENTRY_AUTO, 'autoAt'].forEach(k => { if (existing[k] !== undefined) d[k] = existing[k]; else delete d[k]; });
   const wrote = DB.putEntry(date, d);
   refreshStreak();
   if (date === todayStr()) checkStreakMilestone();   // full-screen reward at 3/5/7/10/14… days
@@ -3709,13 +3777,35 @@ document.addEventListener('click', async (ev) => {
 function persistGym(silent, date, draft) {
   date = date || gymDate; draft = draft || gymDraft;
   DB.putGymDay(date, draft);
-  const doneIds = Object.keys(draft.done).filter(k => draft.done[k]);
-  const detail = doneIds.map(k => { const nm = exName(k.split('/').pop()); return nm + (draft.log[k] ? ` (${draft.log[k]})` : ''); }).join('; ');
   const entry = DB.entry(date) || { habits: {} };
-  entryAutoSet(entry, { workoutsDone: doneIds.length, workoutDetail: detail });   // not updatedAt: see ENTRY_AUTO
+  entryAutoSet(entry, gymEntryVals(draft));   // not updatedAt: see ENTRY_AUTO
   DB.putEntry(date, entry);
   if (silent) { const dot = document.getElementById('autosave-dot'); if (dot) { dot.textContent = 'Saved ✓'; dot.classList.add('show'); setTimeout(() => dot.classList.remove('show'), 1400); } }
   return entry;
+}
+/* The day's workout count and list, from its gym day. */
+function gymEntryVals(g) {
+  const done = objOf(g && g.done), log = objOf(g && g.log), ids = Object.keys(done).filter(k => done[k]);
+  return { workoutsDone: ids.length, workoutDetail: ids.map(k => exName(k.split('/').pop()) + (log[k] ? ` (${log[k]})` : '')).join('; ') };
+}
+/* After a pull merged gym ticks (gymMerge), the count and list of each day whose ticks changed
+   are worked out again from the merged ticks — the twin of the time summary's re-sum. Without
+   it the day kept whichever phone wrote its count last, missing the other phone's ticks. Only
+   days the pull changed: both phones then derive from the same ticks, so it settles. The same
+   exercises in another order (each phone lists its own ticks first) are left as they are, or the
+   two phones would re-stamp the list in turn. */
+function gymRederive(days) {
+  const g = objOf(DB.gym()), ents = DB.entries(), changed = [];
+  const parts = s => String(s || '').split('; ').sort().join('\n');
+  days.forEach(d => {
+    const v = gymEntryVals(g[d]), en = ents[d] || { habits: {} };
+    if ((+en.workoutsDone || 0) === v.workoutsDone && parts(en.workoutDetail) === parts(v.workoutDetail)) return;
+    entryAutoSet(en, v);
+    ents[d] = en; changed.push(d);
+  });
+  if (!changed.length) return;
+  DB.saveEntries(ents);
+  changed.forEach(d => syncEntry(d, ents[d]));
 }
 let _gymSaveTimer, _gymPending = null;
 document.addEventListener('input', (ev) => {
@@ -3916,6 +4006,23 @@ function segsForDay(dateStr) {
     .filter(x => x.b > x.a)
     .sort((x, y) => x.a - y.a);
 }
+/* Time covered by clips ({a, b} ms), each moment once, clamped to [lo, hi]. Blocks can overlap
+   (two phones tracking the same hour, a hand-edited time) and summing them made a day 130%
+   covered. */
+function coveredMs(clips, lo = -Infinity, hi = Infinity) {
+  let tot = 0, cur = -Infinity;
+  clips.map(c => [Math.max(c.a, lo), Math.min(c.b, hi)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])
+    .forEach(([a, b]) => { if (b > cur) { tot += b - Math.max(a, cur); cur = b; } });
+  return tot;
+}
+/* Per-activity totals of clips ({seg, a, b}): one activity's overlapping blocks count once;
+   two different activities over the same hour each keep it (only the day total is a union). */
+function actTotalsMs(clips) {
+  const by = {}, out = {};
+  clips.forEach(c => { (by[c.seg.act] = by[c.seg.act] || []).push(c); });
+  Object.keys(by).forEach(id => { out[id] = coveredMs(by[id]); });
+  return out;
+}
 
 function timelineHTML(dateStr) {
   const d0 = dayStartMs(dateStr), dl = dayEndMs(dateStr) - d0;
@@ -3946,11 +4053,10 @@ function segListHTML(dateStr) {
   return `<details class="seg-list"${ttSelSeg ? ' open' : ''}><summary>All blocks (${clips.length})</summary>${rows}</details>`;
 }
 function timeTotalsHTML(dateStr) {
-  const totals = {};
-  segsForDay(dateStr).forEach(({ seg, a, b }) => { totals[seg.act] = (totals[seg.act] || 0) + (b - a); });
+  const clips = segsForDay(dateStr), totals = actTotalsMs(clips);
   const acts = Object.keys(totals).map(id => ({ act: actById(id), ms: totals[id] })).sort((x, y) => y.ms - x.ms);
   if (!acts.length) return '<div class="empty">Nothing tracked this day yet.</div>';
-  const tracked = acts.reduce((s, x) => s + x.ms, 0);
+  const tracked = coveredMs(clips);
   const max = acts[0].ms;
   const rows = acts.map(x => `<div class="bar-row"><span class="name">${x.act.emoji} ${escapeHtml(x.act.name)}</span>
       <span class="bar-track"><span class="bar-fill" style="width:${Math.round(x.ms / max * 100)}%;background:${x.act.color}"></span></span>
@@ -3958,7 +4064,7 @@ function timeTotalsHTML(dateStr) {
   // "untracked" compares against how much of the day has actually elapsed (full 24h for past days)
   const dayStart = dayStartMs(dateStr), dayLen = dayEndMs(dateStr) - dayStart;
   const elapsed = dateStr === todayStr() ? Math.min(dayLen, Date.now() - dayStart) : dayLen;
-  return rows + `<div class="hint" style="margin-top:8px">Tracked <b>${fmtDur(tracked)}</b> · untracked ${fmtDur(Math.max(0, elapsed - tracked))}</div>`;
+  return rows + `<div class="hint" style="margin-top:8px">Tracked <b>${fmtDur(tracked)}</b> · untracked ${fmtDur(Math.max(0, elapsed - coveredMs(clips, dayStart, dayStart + elapsed)))}</div>`;
 }
 
 function segEditHTML() {
@@ -4217,7 +4323,7 @@ document.addEventListener('click', (ev) => {
 let timelogSyncTimer;
 function syncTimelog() { clearTimeout(timelogSyncTimer); timelogSyncTimer = setTimeout(syncTimelogNow, 1500); }
 function syncTimelogNow() {
-  const url = DB.settings().syncUrl; if (!url) { _tlDirty.clear(); return; }   // no Sheet: summaries are not kept
+  const url = DB.settings().syncUrl; if (!url) { _tlDirty.clear(); localStorage.removeItem('dp.tlDirty'); return; }   // no Sheet: summaries are not kept
   const items = [];
   const touchedDates = new Set();
   DB.timelog().forEach(s => {
@@ -4239,8 +4345,10 @@ function syncTimelogNow() {
   items.sort((x, y) => x.date === y.date ? (x.start < y.start ? -1 : 1) : (x.date < y.date ? -1 : 1));
   fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ type: 'timelog', items }) }).catch(() => {});
-  _tlDirty.forEach(d => touchedDates.add(d)); _tlDirty.clear();   // days left with no block at all
-  touchedDates.forEach(updateTimeSummary);
+  tlDirtyKept().forEach(d => touchedDates.add(d));                  // days left with no block at all,
+  _tlDirty.forEach(d => touchedDates.add(d)); _tlDirty.clear();   // from before a kill or from now
+  updateTimeSummaries(touchedDates);
+  localStorage.removeItem('dp.tlDirty');
 }
 /* Every calendar day a block covers (a running one: up to now). */
 function segDays(s, out) {
@@ -4268,30 +4376,54 @@ function timelogChangedDays(before, after) {
   Object.keys(was).forEach(id => { if (!seen.has(id)) segDays(was[id], out); });
   return out;
 }
-/* Write "Work 6h 20m · Travel 1h 05m" into the day's entry so it lands on the Log row. */
-function updateTimeSummary(dateStr) {
-  const totals = {};
-  segsForDay(dateStr).forEach(({ seg, a, b }) => { totals[seg.act] = (totals[seg.act] || 0) + (b - a); });
-  const parts = Object.keys(totals).sort((x, y) => totals[y] - totals[x])
-    .map(id => { const act = actById(id); return `${act.emoji} ${act.name} ${fmtDur(totals[id])}`; });
-  if (!parts.length) {
-    // No block left on the day: drop the old line, stamped, so the other phone drops it too
-    // (mergeAuto lets a newer stamp without the field remove it).
-    const en = DB.entry(dateStr);
-    if (!en || !('timeSummary' in en)) return;
-    delete en.timeSummary;
-    (en.autoAt = Object.assign({}, objOf(en.autoAt))).timeSummary = Date.now();
-    DB.putEntry(dateStr, en);
-    syncEntry(dateStr, en);   // the Sheet writes the whole row, so the missing field blanks its cell
-    return;
-  }
-  const entry = DB.entry(dateStr) || { habits: {} };
-  const summary = parts.join(' · ');
-  if (entry.timeSummary === summary) return;     // nothing changed — skip the network call
-  entryAutoSet(entry, { timeSummary: summary });   // not updatedAt: see ENTRY_AUTO
-  DB.putEntry(dateStr, entry);
-  syncEntry(dateStr, entry);
+/* Write "Work 6h 20m · Travel 1h 05m" into each day's entry so it lands on the Log row.
+   Batched: syncTimelogNow re-sums EVERY day that has a block, and per day this used to re-scan
+   the whole time log and re-parse (and, when it changed, re-write) the whole entries store:
+   1.7 s on every timer stop with 3 years of data. Now one pass buckets the blocks by day (the
+   same clips segsForDay gives), the entries are read once, and the changed days go in one save. */
+function updateTimeSummaries(dates) {
+  const days = [...new Set(dates)].filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  if (!days.length) return;
+  const want = new Set(days), lo = dayStartMs(days[0]), hi = dayEndMs(days[days.length - 1]), now = Date.now(), by = {};
+  DB.timelogRO().forEach(s => {
+    const end = s.end == null ? now : s.end;
+    let a = Math.max(s.start, lo), n = 0;
+    while (a < Math.min(end, hi) && n++ < 5000) {
+      const d = todayStr(new Date(a)), d1 = dayEndMs(d);
+      if (want.has(d)) {
+        const ca = Math.max(s.start, dayStartMs(d)), cb = Math.min(end, d1);
+        if (cb > ca) (by[d] = by[d] || []).push({ seg: s, a: ca, b: cb });
+      }
+      a = d1;
+    }
+  });
+  const ents = DB.entries(), changed = [];
+  days.forEach(d => {
+    const totals = actTotalsMs((by[d] || []).sort((x, y) => x.a - y.a));   // the same activity's overlapping blocks count once
+    const parts = Object.keys(totals).sort((x, y) => totals[y] - totals[x])
+      .map(id => { const act = actById(id); return `${act.emoji} ${act.name} ${fmtDur(totals[id])}`; });
+    if (!parts.length) {
+      // No block left on the day: drop the old line, stamped, so the other phone drops it too
+      // (mergeAuto lets a newer stamp without the field remove it).
+      const en = ents[d];
+      if (!en || !('timeSummary' in en)) return;
+      delete en.timeSummary;
+      (en.autoAt = Object.assign({}, objOf(en.autoAt))).timeSummary = Date.now();
+      changed.push(d);
+      return;
+    }
+    const entry = ents[d] || { habits: {} };
+    const summary = parts.join(' · ');
+    if (entry.timeSummary === summary) return;     // nothing changed — skip the write and the network call
+    entryAutoSet(entry, { timeSummary: summary });   // not updatedAt: see ENTRY_AUTO
+    ents[d] = entry; changed.push(d);
+  });
+  if (!changed.length) return;
+  DB.saveEntries(ents);
+  // the Sheet writes the whole row, so a dropped line blanks its cell
+  changed.forEach(d => syncEntry(d, ents[d]));
 }
+function updateTimeSummary(dateStr) { updateTimeSummaries([dateStr]); }
 
 /* live ticker — updates the elapsed readout each second; light-refreshes the
    timeline once a minute (skipped while you're typing in an input) */
@@ -5127,15 +5259,14 @@ function timeStatsHTML(days) {
   const dayData = days.map(d => ({ d, clips: segsForDay(d) }));
   const totals = {};                      // actId -> ms over the whole range
   const byDay = {};                       // date -> {actId -> ms}
-  let tracked = 0, activeDays = 0;
+  let tracked = 0, covered = 0, activeDays = 0;
   dayData.forEach(({ d, clips }) => {
     if (clips.length) activeDays++;
-    byDay[d] = {};
-    clips.forEach(({ seg, a, b }) => {
-      totals[seg.act] = (totals[seg.act] || 0) + (b - a);
-      byDay[d][seg.act] = (byDay[d][seg.act] || 0) + (b - a);
-      tracked += b - a;
-    });
+    byDay[d] = actTotalsMs(clips);
+    Object.keys(byDay[d]).forEach(id => { totals[id] = (totals[id] || 0) + byDay[d][id]; });
+    // overlapping blocks (two phones) once each, and only the part of the day that has passed
+    tracked += coveredMs(clips);
+    covered += coveredMs(clips, dayStartMs(d), Math.min(dayEndMs(d), Date.now()));
   });
   const actIds = Object.keys(totals).sort((x, y) => totals[y] - totals[x]);
   if (!actIds.length) return '';          // nothing tracked in range → no time cards at all
@@ -5145,7 +5276,7 @@ function timeStatsHTML(days) {
     const d0 = dayStartMs(d);
     return s + Math.max(0, Math.min(dayEndMs(d) - d0, Date.now() - d0));
   }, 0);
-  const coverage = elapsedInRange ? Math.round(tracked / elapsedInRange * 100) : 0;
+  const coverage = elapsedInRange ? Math.round(covered / elapsedInRange * 100) : 0;
   const top = actById(actIds[0]);
   const topShare = Math.round(totals[actIds[0]] / tracked * 100);
 
@@ -5410,7 +5541,7 @@ function renderDash() {
   const bMood = bestOf(d => e[d] && e[d].mood);
   const bFocus = bestOf(d => e[d] && e[d].deepWorkHours);
   const bSteps = bestOf(d => hFor(d).steps);
-  const bTracked = bestOf(d => { const ms = segsForDay(d).reduce((s, x) => s + (x.b - x.a), 0); return ms > 0 ? ms : null; });
+  const bTracked = bestOf(d => { const ms = coveredMs(segsForDay(d)); return ms > 0 ? ms : null; });
   const bestRow = (label, best, fmt) => best ? `<div class="wow-row"><span class="name">${label}</span><span class="wow-vals">${fmt(best.v)}</span><span class="hint">${prettyDate(best.d).replace(/, \d{4}$/, '')}</span></div>` : '';
   const bestDaysCard = (bMood || bFocus || bSteps || bTracked) ? `<div class="card">
       <h2>🏅 Best days <span class="hint">${perLab}</span></h2>
@@ -5960,10 +6091,9 @@ function historyDayHTML(d) {
   let timeHTML = '';
   if (clips.length) {
     const d0 = dayStartMs(d), dl = dayEndMs(d) - d0;
-    const by = {};
-    clips.forEach(({ seg, a, b }) => { by[seg.act] = (by[seg.act] || 0) + (b - a); });
+    const by = actTotalsMs(clips);   // overlaps once
     const acts = Object.keys(by).map(k => ({ act: actById(k), ms: by[k] })).sort((x, y) => y.ms - x.ms);
-    const tot = acts.reduce((s, x) => s + x.ms, 0);
+    const tot = coveredMs(clips);
     timeHTML = `<div class="hd-tlbar">${clips.map(({ seg, a, b }) => `<i style="left:${((a - d0) / dl * 100).toFixed(2)}%;width:${Math.max(0.4, (b - a) / dl * 100).toFixed(2)}%;background:${actById(seg.act).color}"></i>`).join('')}</div>
       <div class="hd-tlax"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
       ${acts.slice(0, 6).map(x => `<div class="hd-act"><span class="hd-adot" style="background:${x.act.color}"></span><span class="hd-an">${escapeHtml(x.act.emoji || '')} ${escapeHtml(x.act.name)}</span><span class="hd-ab"><i style="width:${(x.ms / acts[0].ms * 100).toFixed(1)}%;background:${x.act.color}"></i></span><b>${fmtDur(x.ms, true)}</b></div>`).join('')}
@@ -7590,13 +7720,22 @@ function tbCopyBlocks(all, from, to) {
   return all.filter(b => b.date === from && !have.has(tbKey(b)))
     .map((b, i) => Object.assign({}, b, { id: 'tb' + base + 'c' + i, date: to }));
 }
-function timeboxHTML() {
-  const today = todayStr(), day = tbShownDay(), isToday = day === today;
+/* Is block b on at `now`? An end before the start (23:00–01:00) is the next morning's, so the
+   block is on from 23:00 on its own date until 01:00 the day after; comparing the minutes on
+   one day never matched it. Equal start and end is an empty block, not a 24-hour one. */
+function tbLive(b, now) {
+  const toMin = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return h * 60 + m; };
+  const s = toMin(b.start), e = toMin(b.end), cur = now.getHours() * 60 + now.getMinutes(), today = todayStr(now);
+  if (e > s) return b.date === today && cur >= s && cur < e;
+  return e < s && ((b.date === today && cur >= s) || (b.date === addDays(today, -1) && cur < e));
+}
+function timeboxHTML(now = new Date()) {
+  const today = todayStr(now), day = tbDay ? addDays(today, 1) : today, isToday = day === today;
   const all = DB.timebox();
-  const blocks = all.filter(b => b.date === day).sort((a, b) => (a.start || '') < (b.start || '') ? -1 : 1);
+  // after midnight, last night's 23:00–01:00 block is still on: Today shows it first while it lasts
+  const blocks = (isToday ? all.filter(b => b.date === addDays(day, -1) && tbLive(b, now)) : [])
+    .concat(all.filter(b => b.date === day).sort((a, b) => (a.start || '') < (b.start || '') ? -1 : 1));
   const copyN = tbCopyBlocks(all, addDays(day, -1), day).length;
-  const now = new Date(); const curMin = now.getHours() * 60 + now.getMinutes();
-  const toMin = t => { const [h, m] = (t || '0:0').split(':').map(Number); return h * 60 + m; };
   const rows = blocks.map(b => {
     if (b.id === tbEdit) return `<div class="tb-row tb-editing" data-id="${b.id}">
       <div class="row2">
@@ -7608,12 +7747,12 @@ function timeboxHTML() {
         <button class="btn btn-ghost btn-sm" id="tb-e-cancel">Cancel</button></div>
     </div>`;
     const act = b.act ? actById(b.act) : null;
-    const live = isToday && curMin >= toMin(b.start) && curMin < toMin(b.end);
+    const live = isToday && tbLive(b, now);
     // ▶ starts the timer now, so it is only offered on today's blocks
     return `<div class="tb-row ${live?'live':''}" data-id="${b.id}" style="${act?`border-left:3px solid ${act.color}`:''}">
       <div class="tb-time" data-tb-edit="${b.id}">${b.start}<span>${b.end}</span></div>
       <div class="tb-main" data-tb-edit="${b.id}" role="button" tabindex="0" aria-label="Edit ${escapeHtml(b.label)}, ${b.start} to ${b.end}"><div class="tb-label">${act?act.emoji+' ':''}${escapeHtml(b.label)} ${b.alarm?'⏰':''}</div>
-        ${live?'<div class="tb-now">● now</div>':''}</div>
+        ${live?`<div class="tb-now">● now${b.date !== day ? ' · since yesterday' : ''}</div>`:''}</div>
       ${act && isToday ? `<button class="btn btn-ghost btn-sm" data-tb-start="${b.id}">▶</button>` : ''}
       <button class="del" data-tb-del="${b.id}">×</button>
     </div>`;
@@ -8017,10 +8156,11 @@ function liftWrite(fn, fields) {
   const d = todayStr();
   flushAutosave();
   const all = DB.entries();
-  const en = all[d] || { habits: {} };
+  const en = JSON.parse(JSON.stringify(all[d] || { habits: {} }));
   fn(en);
   en.updatedAt = new Date().toISOString();
   delete en.sample;   // a sample day you wrote in is yours now (as saveDraftNow does)
+  entryFieldStamp(all[d], en);   // as DB.putEntry does
   all[d] = en;
   if (DB.saveEntries(all) === false) return false;
   if (logDate === d && draft) (fields || []).forEach(k => { if (en[k] !== undefined) draft[k] = JSON.parse(JSON.stringify(en[k])); else delete draft[k]; });
@@ -9193,7 +9333,7 @@ async function generatePdfReport() {
   row('Workouts logged', workouts + ' · streak ' + gymStreak()); y += 8;
   heading('Habit consistency (last 30 days)');
   HABITS.forEach(h => { const hits = last30.filter(d => hVal(e[d], h.key) === H_DONE).length; row(h.label, Math.round(hits / 30 * 100) + '%  (' + hits + '/30)'); }); y += 8;
-  const tt = {}; last30.forEach(d => segsForDay(d).forEach(({ seg, a, b }) => { tt[seg.act] = (tt[seg.act] || 0) + (b - a); }));
+  const tt = {}; last30.forEach(d => { const t = actTotalsMs(segsForDay(d)); Object.keys(t).forEach(k => { tt[k] = (tt[k] || 0) + t[k]; }); });
   const actIds = Object.keys(tt).sort((x, z) => tt[z] - tt[x]);
   if (actIds.length) { heading('Where your time goes (last 30 days)'); actIds.forEach(id => row(actById(id).name, fmtDur(tt[id]) + ' · ' + fmtDur(tt[id] / 30) + '/day')); y += 8; }
   const wb = []; deepCfg().filter(s => !s.hidden).forEach(sec => (sec.scales || []).filter(f => !f.hidden).forEach(f => { const a = num(f.key); if (a != null) wb.push([f.label, fmt(a) + ' / 10']); }));
@@ -9225,7 +9365,7 @@ function downloadReport() {
   }).join('');
 
   // Time totals (last 30d)
-  const tt = {}; last30.forEach(d => segsForDay(d).forEach(({ seg, a, b }) => { tt[seg.act] = (tt[seg.act] || 0) + (b - a); }));
+  const tt = {}; last30.forEach(d => { const t = actTotalsMs(segsForDay(d)); Object.keys(t).forEach(k => { tt[k] = (tt[k] || 0) + t[k]; }); });
   const timeRows = Object.keys(tt).sort((x, y) => tt[y] - tt[x]).map(id => { const act = actById(id);
     return `<tr><td>${act.emoji} ${escapeHtml(act.name)}</td><td>${fmtDur(tt[id])}</td><td>${fmtDur(tt[id] / 30)}/day</td></tr>`; }).join('');
 
@@ -10264,11 +10404,13 @@ const BACKUP_EXCLUDED = [
   'errlog',                            // crash log for the feedback mail, not user data
   'onboarded', 'toured', 'whatsnew',   // one-shot "seen it" flags for THIS install
   'notifAsk',                          // the one-time notification ask; permission belongs to this device
+  'notifDone',                         // notification presses already handled here (replayed intents are ignored)
   'reviewAsk',                         // Play rating-sheet asks on this install (Google's quota is per device too)
   'lastBackup',                        // when this device last exported; restoring it misreports
   'quotaWarn',                         // storage-pressure warning state
   'sampleMeta',                        // marks which rows are seeded demo data on this install
   'touched', 'pausedAct', 'pausedPid', 'timelogDel', 'listAt', 'listDel', 'gymAt',
+  'tlDirty',                           // days whose time summary waits for a re-sum on this install
   'sheetScript',                       // which script version this device's sync link answered with
   'rateAsk', 'backupNudge', 'awardsInit',
   'ntfy.sent',                         // notification de-dup; replaying it would suppress alerts
@@ -10699,7 +10841,7 @@ function setupReminders() {
     reminderTimeouts.push(setTimeout(() => checkReminders(true), Math.max(0, ms) + 300));
   });
   checkReminders(true);   // check immediately too (catches an already-due one)
-  if (nativeShell()) { scheduleNativeAlarms(); refreshTimerNotif(); scheduleTimeboxAlarms(); return; }   // Android app: real native alarms, skip the workarounds
+  if (nativeShell()) { const p = scheduleNativeAlarms(); refreshTimerNotif(); scheduleTimeboxAlarms(); return p; }   // Android app: real native alarms, skip the workarounds (p: done once the permission prompt is answered)
   scheduleBackgroundNotifications();   // + OS-level alarms even when the app is closed (where supported)
   scheduleNtfy();                      // + ntfy push (rings via the ntfy app even when this app is closed)
 }
@@ -11016,13 +11158,15 @@ async function syncHealth(opts) {
     if (!hasAny) { if (!opts.silent) toast('No health data yet — grant Usage access first', true); return null; }
     saveHealthStore(store);
     // auto-fill sleep from Health Connect if the user hasn't entered it for today.
-    // Only PERSIST when the day already has an entry — a health sync alone must not
-    // create a logged day (that would award streak/milestone credit the user never earned).
+    // Only PERSIST when the day is already logged BY HAND — a health sync alone must not
+    // make a logged day (streak/milestone credit never earned, the evening "Log my day" skipped).
+    // A day holding only auto-filled fields (a time summary, workouts) keeps the fill in the
+    // draft; the first save by hand stores it.
     if (at.sleep && store[key].sleepMin && logDate === key) {
       const cur = draft.sleepHours;
       if (cur == null || cur === '') {
         draft.sleepHours = +(store[key].sleepMin / 60).toFixed(2);
-        if (DB.entry(key)) saveDraftNow(key, draft);
+        if (loggedByHand(DB.entry(key))) saveDraftNow(key, draft);
       }
     }
     if (!opts.silent) toast('Health synced ✅');
@@ -11184,8 +11328,10 @@ async function scheduleNativeAlarms() {
       else notifs.push({ id: seq++, smallIcon: NOTIF_ICON, title, body, schedule: { at: t, allowWhileIdle: true },
         sound: alarm ? 'default' : undefined });
     };
-    // the "Log my day" reminder is scheduled by nudgePlan (scheduleInactivityReminder, below)
-    DB.reminders().filter(r => r.enabled && r.time && !isLogReminder(r)).forEach(r => {
+    // the "Log my day" reminder nudgeInput picks (the first) is scheduled by nudgePlan
+    // (scheduleInactivityReminder, below); a second one, e.g. synced from another phone, rings here
+    const rems = DB.reminders(), logRem = rems.find(isLogReminder);
+    rems.filter(r => r.enabled && r.time && r !== logRem).forEach(r => {   // that one object, not every match
       const [h, m] = r.time.split(':').map(Number);
       for (let d = 0; d < 7; d++) {
         const t = new Date(); t.setDate(t.getDate() + d); t.setHours(h, m, 0, 0);
@@ -11817,18 +11963,14 @@ function monthReview(ym) {
   // time tracked per activity, one pass, clipped to the month
   const t0 = new Date(days[0] + 'T00:00:00').getTime();
   const t1 = new Date(addDays(days[days.length - 1], 1) + 'T00:00:00').getTime();
-  const byAct = {};
-  (Array.isArray(log) ? log : []).forEach(x => {
-    if (!x || x.start == null) return;
-    const a = Math.max(x.start, t0), b = Math.min(x.end == null ? Date.now() : x.end, t1);
-    if (b <= a) return;
-    byAct[x.act] = (byAct[x.act] || 0) + (b - a);
-  });
+  const mClips = (Array.isArray(log) ? log : []).filter(x => x && x.start != null)
+    .map(x => ({ seg: x, a: Math.max(x.start, t0), b: Math.min(x.end == null ? Date.now() : x.end, t1) })).filter(c => c.b > c.a);
+  const byAct = actTotalsMs(mClips);   // overlapping blocks once
   const actRows = Object.keys(byAct).map(id => {
     const a = actById(id) || { name: id, emoji: '•', color: '#888' };
     return { id, name: a.name, emoji: a.emoji, color: a.color, ms: byAct[id] };
   }).sort((x, y) => y.ms - x.ms);
-  const trackedMs = actRows.reduce((s, r) => s + r.ms, 0);
+  const trackedMs = coveredMs(mClips);
 
   const journalled = upto.filter(d => e[d] && (e[d].journal || '').trim()).length;
   const words = upto.reduce((s, d) => s + ((e[d] && e[d].journal || '').trim()
@@ -12056,11 +12198,8 @@ function vsCtx() {
     /* One pass over the timelog. A window is a CONTIGUOUS date range, so a single overlap
        per segment equals summing per-day totals — without re-parsing dp.timelog once per
        day (56 parses in year mode, on a POCO C31). */
-    trackedMs: w => (Array.isArray(log) ? log : []).reduce((s, x) => {
-      if (!x || x.start == null) return s;
-      const a = Math.max(x.start, w.t0);
-      const b = Math.min(x.end == null ? Date.now() : x.end, w.t1);
-      return s + Math.max(0, b - a); }, 0),
+    trackedMs: w => coveredMs((Array.isArray(log) ? log : []).filter(x => x && x.start != null)
+      .map(x => ({ a: x.start, b: x.end == null ? Date.now() : x.end })), w.t0, w.t1),   // overlaps once
   };
 }
 
@@ -13490,8 +13629,9 @@ const LOGREM_ID = 840;        // 840-846: "Log my day" reminder, today + 6 days
 const NUDGE_HOUR = '20:00';   // come-back time when there is no log reminder
 const INSIGHT_DAYS = 5;       // Stats ▸ Connected insights unlocks at 5 logged days (renderDash)
 function lastActiveDay() {
-  const days = contentDates();
-  DB.timelog().forEach(s => days.push(todayStr(new Date(s.start))));
+  // the sample preview's demo rows (entries and time blocks marked sample) are not activity
+  const e = DB.entriesRO(), days = contentDates(e).filter(d => !e[d].sample);
+  DB.timelog().forEach(s => { if (!s.sample) days.push(todayStr(new Date(s.start))); });
   DB.gym && Object.keys(DB.gym()).forEach(d => days.push(d));
   return days.sort().slice(-1)[0] || todayStr();
 }
@@ -13561,7 +13701,8 @@ function nudgePlan(o) {
       const day = addDays(o.today, d);
       if (d === 0 && o.loggedToday) continue;
       const at = when(day, o.logTime);
-      if (at.getTime() <= o.now + 60000) continue;
+      // <= now, not now + 1 min: a save in the minute before 21:00 re-plans, and today's must survive it
+      if (at.getTime() <= o.now) continue;
       const c = logReminderCopy(day, o);
       out.push({ id: LOGREM_ID + d, day, at, title: c.t, body: c.b });
       taken.add(day);
@@ -13588,7 +13729,7 @@ function nudgeInput() {
   const today = todayStr();
   const lr = DB.reminders().find(isLogReminder);
   const ents = DB.entriesRO();
-  const hand = Object.keys(ents).filter(d => loggedByHand(ents[d]));
+  const hand = Object.keys(ents).filter(d => ents[d] && !ents[d].sample && loggedByHand(ents[d]));   // demo rows aren't logs
   const recent = {}, from = addDays(today, -14);
   hand.filter(d => d >= from).forEach(d => { const m = ents[d].mood; recent[d] = m == null || m === '' || isNaN(+m) ? null : +m; });
   return { now: Date.now(), today, last: lastActiveDay(), loggedToday: loggedByHand(ents[today]), recent,
@@ -13641,9 +13782,22 @@ function applyNotifMood(day, v) {
 /* A tap on a log notification opens the Log, whatever the start screen is. Capacitor keeps the
    tap event until a listener is attached, so this also works from a cold start. */
 let _nudgeTapReady = false;
+/* Android can hand the same launch intent back on a later cold start, and Capacitor reports it
+   as a new action: a stray "Mood saved" toast, or an old notification's mood landing on today.
+   Each handled press (notification id | its day | the button) is remembered, the last 50 of them
+   (dp.notifDone, this install only); a repeat is ignored. true = seen before. */
+function nudgeActionSeen(e) {
+  const n = e.notification, key = [n.id == null ? '' : n.id, n.extra.day || '', e.actionId || ''].join('|');
+  const done = safeParse(localStorage.getItem('dp.notifDone'), []), list = Array.isArray(done) ? done : [];
+  if (list.includes(key)) return true;
+  list.push(key);
+  safeSet('dp.notifDone', JSON.stringify(list.slice(-50)));   // marked before it is handled: a crash mid-way cannot replay it
+  return false;
+}
 function onNudgeAction(e) {
   const n = e && e.notification, x = n && n.extra;
   if (!x || x.go !== 'today' || localStorage.getItem('dp.onboarded') !== '1') return;
+  if (nudgeActionSeen(e)) return;
   const m = NOTIF_MOODS.find(k => k.id === e.actionId);
   try {
     if (m) applyNotifMood(x.day || todayStr(), m.v);
@@ -13710,19 +13864,27 @@ function notifAskRefresh() {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest && ev.target.closest('[data-notif-ask]'); if (!b) return;
   const a = b.dataset.notifAsk;
-  safeSet('dp.notifAsk', a + ':' + todayStr());
+  // The one answer is spent on "No" or once notifications are really on. Refused, the
+  // "can't ring" card ('enable') shows instead, until it is turned on or dismissed.
+  const spend = () => safeSet('dp.notifAsk', a + ':' + todayStr());
+  if (a === 'no') spend();
   if (a === 'yes') {
     const t = (document.getElementById('notif-ask-time') || {}).value || '21:00';
     const rs = DB.reminders();
-    rs.push({ id: 'rem' + Date.now(), time: t, label: 'Log my day', enabled: true, mode: 'notify' });
-    DB.saveReminders(rs); setupReminders();   // → scheduleNativeAlarms → Android's permission prompt
-    toast('Reminder set for ' + t + ' 🔔');
+    // a "Log my day" that is switched off or in alarm mode becomes this one, never a second one
+    const lr = rs.find(r => r && /^log my day$/i.test(String(r.label || '').trim()));
+    if (lr) Object.assign(lr, { time: t, enabled: true, mode: 'notify' });
+    else rs.push({ id: 'rem' + Date.now(), time: t, label: 'Log my day', enabled: true, mode: 'notify' });
+    DB.saveReminders(rs);
+    await setupReminders();   // → scheduleNativeAlarms → Android's permission prompt, answered
+    if (await refreshNotifPerm() === 'granted') { spend(); toast('Reminder set for ' + t + ' 🔔'); }
+    else toast('Reminder saved, but notifications are off for Daylog, so it can\'t ring yet');
   } else if (a === 'on') {
     try {
       const LN = window.Capacitor.Plugins.LocalNotifications;
       const p = await LN.requestPermissions();
-      if (p && p.display === 'granted') { setupReminders(); toast('Notifications on 🔔'); }
-      else { const FS = fullScreenPlugin(); if (FS && FS.openNotificationSettings) await FS.openNotificationSettings(); toast('Allow notifications for Daylog, then come back'); }
+      if (p && p.display === 'granted') { spend(); setupReminders(); toast('Notifications on 🔔'); }
+      else { const FS = fullScreenPlugin(); if (FS && FS.openNotificationSettings) await FS.openNotificationSettings(); toast('Notifications are still off. Allow them for Daylog, then come back'); }
     } catch (e) {}
   }
   await refreshNotifPerm();
@@ -18331,6 +18493,7 @@ document.getElementById('nav').classList.add('ready');   // reveal the bar now t
 const _topbar = document.querySelector('.topbar');
 addEventListener('scroll', () => { if (_topbar) _topbar.classList.toggle('scrolled', scrollY > 4); }, { passive: true });
 refreshStreak();
+if (localStorage.getItem('dp.tlDirty')) syncTimelog();   // days a time-log change left un-summed when the app was killed
 // A delete-everything whose photo database did not finish going is finished first.
 if (localStorage.getItem('dp.mediaWipe') === '1' && mediaSupported()) {
   Promise.race([mediaWipe().then(ok => { if (ok) localStorage.removeItem('dp.mediaWipe'); }), new Promise(r => setTimeout(r, 5000))])

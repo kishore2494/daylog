@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v277';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v279';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -44,7 +44,7 @@ const DEFAULT_HABITS = [
   { key: 'healthyFood', emoji: '🥗', label: 'Healthy food', color: '#fb923c' },
 ];
 function habitCfg() { const p = safeParse(localStorage.getItem('dp.habitcfg'), null); return Array.isArray(p) ? p : DEFAULT_HABITS.map(h => Object.assign({}, h)); }
-function saveHabitCfg(cfg) { const ok = safeSet('dp.habitcfg', JSON.stringify(cfg)); reloadCfg(); pushState(); return ok; }
+function saveHabitCfg(cfg) { const ok = cfgSave('dp.habitcfg', cfg); reloadCfg(); pushState(); return ok; }
 let HABITS = habitCfg().filter(h => !h.hidden);
 function reloadCfg() {
   HABITS = habitCfg().filter(h => !h.hidden);
@@ -92,7 +92,7 @@ const DEFAULT_DEEP_SECTIONS = [
    sections (titles, hidden flags, renamed/hidden/added fields). DEEP_SECTIONS
    is the cooked, visible-only view the Today screen renders. */
 function deepCfg() { const v = safeParse(localStorage.getItem('dp.deepcfg'), null); return Array.isArray(v) ? v : JSON.parse(JSON.stringify(DEFAULT_DEEP_SECTIONS)); }
-function saveDeepCfg(cfg) { const ok = safeSet('dp.deepcfg', JSON.stringify(cfg)); reloadCfg(); pushState(); return ok; }
+function saveDeepCfg(cfg) { const ok = cfgSave('dp.deepcfg', cfg); reloadCfg(); pushState(); return ok; }
 function cookDeep(cfg) {
   return cfg.filter(sec => !sec.hidden).map(sec => Object.assign({}, sec, {
     scales: (sec.scales || []).filter(f => !f.hidden),
@@ -140,7 +140,7 @@ function bedwakeHours(bed, wake) {
 // Decimal hours ⇄ HH:MM for the clock picker. 7.5 ⇄ "07:30".
 function hoursToHM(v) { if (v === '' || v == null || isNaN(v)) return ''; const t = Math.max(0, Math.round(+v * 60)); const h = Math.floor(t / 60), m = t % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0'); }
 function hmToHours(s) { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); if (!m) return ''; return +(+m[1] + (+m[2]) / 60).toFixed(2); }
-function saveCoreCfg(cfg) { const ok = safeSet('dp.corecfg', JSON.stringify(cfg)); pushState(); return ok; }
+function saveCoreCfg(cfg) { const ok = cfgSave('dp.corecfg', cfg); pushState(); return ok; }
 
 /* Default gym routine — fully editable in the Gym tab. */
 const DEFAULT_EXERCISES = [
@@ -327,6 +327,21 @@ const LIST_DEL_KEEP = 90 * 864e5;   // long enough to reach every phone that syn
 // The feedback box keeps its draft: Back or a tab switch used to wipe a long message.
 document.addEventListener('input', (ev) => { if (ev.target.id === 'fb-text') { try { localStorage.setItem('dp.fbDraft', ev.target.value.slice(0, 5000)); } catch (e) {} } });
 function listMeta(store) { const v = safeParse(localStorage.getItem(store), {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+/* Settings-like stores sync whole, each by its own change time (v277). Before, the phone that had
+   changed ANYTHING later gave its whole copy of every one of them: a habit renamed on one phone
+   was undone by a gym tick on the other (the sync fuzzer's 'cfg' step found it in 3 moves).
+   dp.cfgAt = { key: when this store last changed }, stamped by cfgSave only while a sync link is
+   set — the same rule as dp.touched — so a new phone's defaults and onboarding choices, made
+   before it is linked, never outrank the copy already on the Sheet. The pull takes, store by
+   store, the copy changed later; see applyRemoteState. */
+const CFG_SYNC = [['habitcfg', 'dp.habitcfg'], ['actcfg', 'dp.actcfg'], ['deepcfg', 'dp.deepcfg'], ['gymcfg', 'dp.gymcfg'], ['corecfg', 'dp.corecfg'], ['daycfg', 'dp.daycfg'], ['gymgroups', 'dp.gymgroups'], ['navcfg', 'dp.navcfg'], ['projectnames', 'dp.pjnames'],
+  ['finbudget', 'dp.finbudget'], ['fincats', 'dp.fincats'], ['finset', 'dp.finset']];
+function cfgSave(store, value) {
+  const prev = localStorage.getItem(store), next = JSON.stringify(value), ok = safeSet(store, next);
+  const key = (CFG_SYNC.find(x => x[1] === store) || [])[0];
+  if (ok && key && prev !== next && DB.settings().syncUrl) { const at = listMeta('dp.cfgAt'); at[key] = Date.now(); safeSet('dp.cfgAt', JSON.stringify(at)); }
+  return ok;
+}
 function listMetaSave(at, del) {
   [[at, 'dp.listAt'], [del, 'dp.listDel']].forEach(([m, store]) => {
     Object.keys(m).forEach(k => { if (!m[k] || typeof m[k] !== 'object' || !Object.keys(m[k]).length) delete m[k]; });
@@ -889,9 +904,20 @@ lockBoot();
 /* ---------- Date helpers ---------- */
 function todayStr(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
 function addDays(str, n) { const d = new Date(str + 'T00:00:00'); d.setDate(d.getDate()+n); return todayStr(d); }
+/* A date formatter is slow to build (toLocaleDateString builds a new one on every call, ~30 µs):
+   History formatted 1,095 dates in 35 ms on a laptop with three years of data, several times that
+   on a phone (measured 2026-11-28). One Intl.DateTimeFormat per locale + option set, reused; the
+   text is identical. An invalid date still reads "Invalid Date" rather than throwing. */
+const _dtf = new Map();
+function fmtDate(d, opts, loc) {
+  if (!(d instanceof Date) || isNaN(d)) return new Date(NaN).toLocaleDateString(loc, opts);
+  const k = (loc || '') + '|' + JSON.stringify(opts || {});
+  let f = _dtf.get(k);
+  if (!f) { f = new Intl.DateTimeFormat(loc, opts); _dtf.set(k, f); }
+  return f.format(d);
+}
 function prettyDate(str) {
-  const d = new Date(str + 'T00:00:00');
-  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return fmtDate(new Date(str + 'T00:00:00'), { weekday: 'short', month: 'short', day: 'numeric' });
 }
 /* Compact date for records and awards. prettyDate() leads with the weekday, so stripping
    after its comma leaves a bare "Thu" — useless on a shelf that spans years. Shows the
@@ -900,7 +926,7 @@ function shortDate(str) {
   if (!str) return '';
   const d = new Date(str + 'T00:00:00');
   const other = d.getFullYear() !== new Date().getFullYear();
-  return d.toLocaleDateString(undefined, other
+  return fmtDate(d, other
     ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
 }
 
@@ -1111,14 +1137,16 @@ function weekBuckets(ents) {
 /* Consecutive qualifying weeks ending at the most recent COMPLETED week — plus this week
    separately, because a week still in progress must never break the streak. That is the
    entire point of a weekly cadence: you cannot fail a week you are still living. */
+/* Walks back week by week and stops at the first week that missed, instead of bucketing every
+   day ever logged on each Log render (4 ms of an 11 ms render with three years of data, measured
+   2026-11-28). The same answer as bucketing with weekBuckets; a test holds the two together. */
+function weekDaysLogged(e, w) { let n = 0; for (let i = 0; i < 7; i++) { const en = e[addDays(w, i)]; if (en && entryHasContent(en)) n++; } return n; }
 function weekStreak(ents) {
   const e = ents || DB.entries();
-  const map = {};
-  weekBuckets(e).forEach(b => { map[b.start] = b; });
-  const thisW = weekStart(todayStr());
-  const cur = map[thisW] || { start: thisW, days: 0, ok: false };
+  const thisW = weekStart(todayStr()), cd = weekDaysLogged(e, thisW);
+  const cur = { start: thisW, days: cd, ok: cd >= WEEK_MIN };
   let n = 0, w = addDays(thisW, -7);
-  while (map[w] && map[w].ok) { n++; w = addDays(w, -7); }
+  for (let c = weekDaysLogged(e, w); c && c >= WEEK_MIN; c = weekDaysLogged(e, w)) { n++; w = addDays(w, -7); }
   // A banked current week extends the run you can SEE, without being required for it.
   return { streak: n, current: cur, live: n + (cur.ok ? 1 : 0), min: WEEK_MIN, weekStart: thisW };
 }
@@ -1404,7 +1432,7 @@ function pushState(now) {
       meals: mealPlan(), meallib: mealLib(), mealshop: mealShop(),
       gapskip: safeParse(localStorage.getItem('dp.gapskip'), {}),
       awards: safeParse(localStorage.getItem('dp.awards'), {}),
-      timelogDel: timelogDels(), listAt: listMeta('dp.listAt'), listDel: listMeta('dp.listDel'), gymAt: listMeta('dp.gymAt') };
+      timelogDel: timelogDels(), listAt: listMeta('dp.listAt'), listDel: listMeta('dp.listDel'), gymAt: listMeta('dp.gymAt'), cfgAt: listMeta('dp.cfgAt') };
     _pushPending = null;
     fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) }).catch(() => {});
   };
@@ -1781,12 +1809,36 @@ function applyRemoteState(remote) {
     });
     listMetaSave(at, del);
   }
-  // Settings-like stores (and every list, from an older app version): when the other device
-  // changed more recently, adopt its whole copy. Local-newer keeps local.
-  if (remoteNewer) {
-    [['habitcfg', 'dp.habitcfg'], ['actcfg', 'dp.actcfg'], ['deepcfg', 'dp.deepcfg'], ['gymcfg', 'dp.gymcfg'], ['corecfg', 'dp.corecfg'], ['daycfg', 'dp.daycfg'], ['gymgroups', 'dp.gymgroups'], ['navcfg', 'dp.navcfg'], ['projectnames', 'dp.pjnames'],
-     ['finbudget', 'dp.finbudget'], ['fincats', 'dp.fincats'], ['finset', 'dp.finset'],
-     ...(itemwise ? [] : LIST_SYNC.map(k => [k, 'dp.' + k]))].forEach(([key, store]) => {
+  /* Settings-like stores: store by store, the copy changed later (dp.cfgAt, see CFG_SYNC). A store
+     neither phone has changed since stamps began keeps the old rule (the phone that changed
+     anything later gives it), and so does a state from an older app, which has no cfgAt at all —
+     except where this phone changed the store after that state was saved. Equal stamps with
+     different copies (cannot happen in practice) take one fixed side, so both phones agree. */
+  {
+    const la = listMeta('dp.cfgAt'), ra = remote.cfgAt, stamped = !!ra && typeof ra === 'object' && !Array.isArray(ra);
+    const at = Object.assign({}, la); let atHit = false;
+    CFG_SYNC.forEach(([key, store]) => {
+      if (!remote[key]) return;
+      if (!remoteSectionOk(store, remote[key])) { skippedSections.push(key); return; }
+      const ls = +la[key] || 0, rs = stamped ? +ra[key] || 0 : 0;
+      const lraw = localStorage.getItem(store) || 'null', same = JSON.stringify(remote[key]) === lraw;
+      const tie = () => !same && canonJSON(remote[key]) > canonJSON(safeParse(lraw, null));
+      let take;
+      if (!stamped) take = remoteNewer && +remote.touched > ls;
+      else if (rs !== ls) take = rs > ls;
+      else if (!rs) take = remoteNewer || (+remote.touched === localTouched && tie());
+      else take = tie();
+      if (take) {
+        if (!same) { safeSet(store, JSON.stringify(remote[key])); changed = true; }
+        if (rs > ls) { at[key] = rs; atHit = true; }
+      } else if (stamped && ls > rs) remoteBehind = true;   // this phone changed it later: send it (the old rule pushes by dp.touched)
+    });
+    if (atHit) safeSet('dp.cfgAt', JSON.stringify(at));
+  }
+  // Every list, from an older app version without item stamps: when the other device changed
+  // more recently, adopt its whole copy. Local-newer keeps local.
+  if (remoteNewer && !itemwise) {
+    LIST_SYNC.map(k => [k, 'dp.' + k]).forEach(([key, store]) => {
       if (!remote[key]) return;
       if (!remoteSectionOk(store, remote[key])) { skippedSections.push(key); return; }
       if (JSON.stringify(remote[key]) !== (localStorage.getItem(store) || 'null')) {
@@ -2014,8 +2066,9 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w40',
+  v: 'w41',
   items: [
+    '⚡ <b>Faster with years of entries</b> — History opens about four times faster on a long log, and the Log and the Time screen render in less time too. Nothing about your data changed.',
     '🖼️ <b>Memories on their day</b> — a day\'s page in History now shows the memories dated that day, and Back from one returns to the day. <b>On this day</b> on the Log shows them too, a week, a month or a year on.',
     '📆 <b>Week starts on Sunday, if you like</b> — Settings ▸ Week starts on. Week streaks, times-a-week habits, the weekly review, calendars and charts all follow it. Monday stays the default.',
     '📝 <b>Notes on a habit</b> — hold a habit on the Log (or tap Note on its card in Habits) to say how it went: "legs, 45 min", "chapter 4", "skipped, sick". The note stays with that day: you see it in History and under the habit in Habits.',
@@ -4226,11 +4279,11 @@ let openExr = new Set();
    custom: {groupId: [{id:'cx…', name, sets, tip}]} }. The cooked* helpers apply
    overrides + customs on top of WORKOUT_PLAN, so the plan file stays pristine. */
 function gymCfg() { return safeParse(localStorage.getItem('dp.gymcfg'), { ex: {}, custom: {} }); }
-function saveGymCfg(c) { const ok = safeSet('dp.gymcfg', JSON.stringify(c)); pushState(); return ok; }
+function saveGymCfg(c) { const ok = cfgSave('dp.gymcfg', c); pushState(); return ok; }
 /* Custom muscle groups (dp.gymgroups) — brand-new groups whose exercises all
    live in gymCfg().custom[groupId]. */
 function gymGroups() { return safeParse(localStorage.getItem('dp.gymgroups'), []); }
-function saveGymGroups(g) { const ok = safeSet('dp.gymgroups', JSON.stringify(g)); pushState(); return ok; }
+function saveGymGroups(g) { const ok = cfgSave('dp.gymgroups', g); pushState(); return ok; }
 function anyGroupById(id) {
   const cg = gymGroups().find(g => g.id === id);
   return cg ? Object.assign({ exercises: [] }, cg) : groupById(id);
@@ -4241,7 +4294,7 @@ function allGroups() { return WORKOUT_PLAN.concat(gymGroups()); }
 function gymDays() {
   return safeParse(localStorage.getItem('dp.daycfg'), WORKOUT_DAYS.map(d => Object.assign({}, d)));
 }
-function saveGymDays(d) { const ok = safeSet('dp.daycfg', JSON.stringify(d)); pushState(); return ok; }
+function saveGymDays(d) { const ok = cfgSave('dp.daycfg', d); pushState(); return ok; }
 function cookedGroupById(id) {
   const g = anyGroupById(id); const cfg = gymCfg();
   const own = g.exercises.map(e => Object.assign({}, e, cfg.ex[e.id] || {}));
@@ -4473,7 +4526,7 @@ const DEFAULT_TIME_ACTS = [
 ];
 const CUSTOM_ACT_COLORS = ['#f472b6', '#818cf8', '#2dd4bf', '#facc15', '#fb7185', '#a3e635'];
 function actCfg() { const v = safeParse(localStorage.getItem('dp.actcfg'), null); return Array.isArray(v) ? v : DEFAULT_TIME_ACTS.map(a => Object.assign({}, a)); }
-function saveActCfg(cfg) { const ok = safeSet('dp.actcfg', JSON.stringify(cfg)); reloadCfg(); pushState(); return ok; }
+function saveActCfg(cfg) { const ok = cfgSave('dp.actcfg', cfg); reloadCfg(); pushState(); return ok; }
 let TIME_ACTS_ALL = actCfg();
 /* visible activities = non-hidden defaults + non-hidden customs */
 function allActs() { return TIME_ACTS_ALL.filter(a => !a.hidden).concat(DB.timeacts().filter(a => !a.hidden)); }
@@ -6774,7 +6827,7 @@ document.addEventListener('click', (ev) => {
    ============================================================ */
 let histTab = 'days';
 function monthLong(ym, withYear) {
-  try { return new Date(ym + '-15T12:00:00').toLocaleDateString('en', withYear ? { month: 'long', year: 'numeric' } : { month: 'long' }); }
+  try { return fmtDate(new Date(ym + '-15T12:00:00'), withYear ? { month: 'long', year: 'numeric' } : { month: 'long' }, 'en'); }
   catch (e) { return ym; }
 }
 /* Every Log photo, newest month first. A month is one card, so a long history stays a list of
@@ -6832,10 +6885,10 @@ document.addEventListener('click', (ev) => {
    Back or Done there brings you back here. */
 let histDay = null, _histScroll = 0, _histTabWas = null, _editFromHist = null, _dayFrom = null;
 function longDate(d) {
-  try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return d; }
+  try { return fmtDate(new Date(d + 'T12:00:00'), { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return d; }
 }
 function weekdayLong(d) {
-  try { return new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long' }); } catch (e) { return ''; }
+  try { return fmtDate(new Date(d + 'T12:00:00'), { weekday: 'long' }); } catch (e) { return ''; }
 }
 /* "Yesterday", "3 weeks ago". Pure, so it is tested. */
 function relDay(d, today) {
@@ -7329,7 +7382,7 @@ function memBackToDay() {
 }
 function memDate(m) { return /^\d{4}-\d{2}-\d{2}$/.test(m.date || '') ? m.date : (String(m.created || '').slice(0, 10) || todayStr()); }
 function memDateLong(day) {
-  try { return new Date(day + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
+  try { return fmtDate(new Date(day + 'T12:00:00'), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
   catch (e) { return day; }
 }
 function memTitle(m) { return String(m.title || '').trim() || memDateLong(memDate(m)); }
@@ -12258,7 +12311,7 @@ const BACKUP_EXCLUDED = [
   'lastBackup',                        // when this device last exported; restoring it misreports
   'quotaWarn',                         // storage-pressure warning state
   'sampleMeta',                        // marks which rows are seeded demo data on this install
-  'touched', 'pausedAct', 'pausedPid', 'timelogDel', 'listAt', 'listDel', 'gymAt',
+  'touched', 'pausedAct', 'pausedPid', 'timelogDel', 'listAt', 'listDel', 'gymAt', 'cfgAt',
   'tlDirty',                           // days whose time summary waits for a re-sum on this install
   'sheetScript',                       // which script version this device's sync link answered with
   'rateAsk', 'backupNudge', 'awardsInit',
@@ -12365,7 +12418,7 @@ async function exportData() {
   const media = await mediaForExport();
   if (media.items.length) out._media = media.items;
   out._at = Date.now();
-  out._stamps = { at: listMeta('dp.listAt'), del: listMeta('dp.listDel') };
+  out._stamps = { at: listMeta('dp.listAt'), del: listMeta('dp.listDel'), cfg: listMeta('dp.cfgAt') };
   // Await it, and only stamp the date if the file actually reached the user. Stamping
   // unconditionally meant Settings said "last backup: today ✅" after a cancelled share
   // sheet — the single most dangerous lie this app could tell.
@@ -12553,6 +12606,18 @@ function planPartsRestored(before, at, del, now) {
    phone then still wins. */
 /* Stamped at the backup's time (`at0`), not now — the same rule as listRestored: an edit made
    anywhere after the backup still wins over what the restore brought back. */
+/* The same for settings-like stores (dp.cfgAt): one the restore changed is stamped at the time it
+   last changed in the backup (its own `_stamps.cfg`, v277+), else at the backup's time, so a change
+   made anywhere after the backup still wins; one it left as it was keeps its stamp. */
+function cfgRaw() { const o = {}; CFG_SYNC.forEach(([, store]) => { o[store] = localStorage.getItem(store); }); return o; }
+function cfgRestored(before, at0, stamps) {
+  const at = listMeta('dp.cfgAt'), own = objOf(stamps && stamps.cfg); let hit = false;
+  CFG_SYNC.forEach(([key, store]) => {
+    if (localStorage.getItem(store) === before[store]) return;
+    at[key] = Math.min(+own[key] || at0, at0); hit = true;
+  });
+  if (hit) safeSet('dp.cfgAt', JSON.stringify(at));
+}
 function gymRestored(before, at0) {
   const at = {}, g = objOf(DB.gym()), now = +at0 || Date.now();
   Object.keys(g).forEach(d => GYM_PARTS.forEach(f => {
@@ -12583,10 +12648,11 @@ function importData(file, after) {
       // Sample rows first: the restore replaces the sections it names, and the seeded rows in the
       // sections it does not name would otherwise stay, unmarked, and go into the next backup.
       clearSampleData();
-      const listsBefore = listIds(check.keys), gymBefore = check.keys.includes('gym') ? DB.gym() : null;
+      const listsBefore = listIds(check.keys), gymBefore = check.keys.includes('gym') ? DB.gym() : null, cfgBefore = cfgRaw();
       check.keys.forEach(k => { if (safeSet('dp.' + k, JSON.stringify(d[k])) === false) failed++; else wrote++; });
       listRestored(listsBefore, backupTime(d._at, d.entries, d.timelog), d._stamps);
       if (gymBefore) gymRestored(gymBefore, backupTime(d._at, d.entries, d.timelog));
+      cfgRestored(cfgBefore, backupTime(d._at, d.entries, d.timelog), d._stamps);
       // This install's sample markers point at rows the restore has just replaced; left in place,
       // "Clear sample" would delete restored REAL rows on those dates.
       localStorage.removeItem('dp.sampleMeta');
@@ -13688,7 +13754,7 @@ function letterEmpty(l) {
   return true;
 }
 function letterDays(from, to) { return Math.round((new Date(to + 'T00:00:00') - new Date(from + 'T00:00:00')) / 86400000); }
-function letterDate(s) { return new Date(s + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
+function letterDate(s) { return fmtDate(new Date(s + 'T00:00:00'), { day: 'numeric', month: 'short', year: 'numeric' }); }
 /* How long, the way people say it: "12 days", "3 weeks", "6 months", "1 year". */
 function letterSpan(days) {
   if (days < 14) return days === 1 ? '1 day' : days + ' days';
@@ -17337,7 +17403,7 @@ document.addEventListener('click', (ev) => {
     if (log.some(s => s.act === PJ_ACT + pjOpen)) {
       const names = safeParse(localStorage.getItem('dp.pjnames'), {});
       names[pjOpen] = { name: p.name, color: p.color };
-      safeSet('dp.pjnames', JSON.stringify(names));
+      cfgSave('dp.pjnames', names);
     }
     pjOpen = null; renderProjects(); toast('Project deleted');
     return;
@@ -17432,7 +17498,10 @@ function gapModel(dateStr) {
   });
   const same = blank(), all = blank();
   const wantWeekend = gapIsWeekend(dateStr);
-  const log = DB.timelog().filter(s => s.end != null);   // a running block has no settled span
+  // a running block has no settled span; and only blocks inside the look-back window can count
+  // (the whole log, every day of the window, was 12 ms with three years of blocks)
+  const lo = dayStartMs(addDays(dateStr, -GAP_LOOKBACK)), hi = dayEndMs(addDays(dateStr, -1));
+  const log = DB.timelog().filter(s => s.end != null && s.end > lo && s.start < hi);
   for (let i = 1; i <= GAP_LOOKBACK; i++) {
     const ds = addDays(dateStr, -i);
     const b0 = dayStartMs(ds), b1 = dayEndMs(ds);
@@ -17489,7 +17558,8 @@ function gapPredictSlots(model, k0, k1) {
    brand-new install saying "00:00–24:00, what were you doing?" — which is not missing data,
    it is an app that has not been used yet. */
 function gapHistoryDays(dateStr) {
-  const log = DB.timelog().filter(s => s.end != null);
+  const lo = dayStartMs(addDays(dateStr, -GAP_LOOKBACK)), hi = dayEndMs(addDays(dateStr, -1));
+  const log = DB.timelog().filter(s => s.end != null && s.end > lo && s.start < hi);
   if (!log.length) return 0;
   const days = {};
   for (let i = 1; i <= GAP_LOOKBACK; i++) {
@@ -17692,11 +17762,11 @@ function finSaveTx(t) { const ok = listSave('dp.fintx', t); pushState(); return 
 function finMarks() { const v = safeParse(localStorage.getItem('dp.finmarks'), []); return Array.isArray(v) ? v : []; }
 function finSaveMarks(m) { const ok = listSave('dp.finmarks', m); pushState(); return ok; }
 function finBudgets() { return safeParse(localStorage.getItem('dp.finbudget'), {}) || {}; }
-function finSaveBudgets(b) { const ok = safeSet('dp.finbudget', JSON.stringify(b)); pushState(); return ok; }
+function finSaveBudgets(b) { const ok = cfgSave('dp.finbudget', b); pushState(); return ok; }
 function finSet() {
   return Object.assign({ cur: '₹', dp: 2 }, safeParse(localStorage.getItem('dp.finset'), {}) || {});
 }
-function finSaveSet(s) { const ok = safeSet('dp.finset', JSON.stringify(s)); pushState(); return ok; }
+function finSaveSet(s) { const ok = cfgSave('dp.finset', s); pushState(); return ok; }
 function finAcct(id) { return finAccts().find(a => a.id === id) || null; }
 
 /* ---- money in and out of text ----
@@ -17986,7 +18056,7 @@ let mnFilter = { acct: '', cat: '' };
 function mnMonth() { return mnYm || finYm(todayStr()); }
 function mnMonthLabel(ym) {
   const [y, m] = ym.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  return fmtDate(new Date(y, m - 1, 1), { month: 'long', year: 'numeric' });
 }
 function mnShiftMonth(n) {
   const [y, m] = mnMonth().split('-').map(Number);
@@ -19347,7 +19417,7 @@ function mealWeekShift(dir) {
   if (!(mlDay >= mlWeek && mlDay <= addDays(mlWeek, 6))) mlDay = mlWeek;
   mlAnim = dir; renderMeals(); buzz(6);
 }
-function mealWeekday(d, len) { return new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: len || 'short' }); }
+function mealWeekday(d, len) { return fmtDate(new Date(d + 'T00:00:00'), { weekday: len || 'short' }); }
 function mealDietMark(diet) { return MEAL_DIETS[diet] ? `<span class="ml-dm ml-dm-${diet}" title="${MEAL_DIETS[diet]}" aria-label="${MEAL_DIETS[diet]}"><i></i></span>` : ''; }
 function mealMeta(m, extra) {
   const bits = [MEAL_DIETS[m.diet], ...(m.tags || []).map(t => MEAL_TAGS[t]), extra].filter(Boolean);
@@ -20388,7 +20458,7 @@ function navCfg() {
   }
   return cfg;
 }
-function saveNavCfg(cfg) { const ok = safeSet('dp.navcfg', JSON.stringify(cfg)); renderNav(); pushState(); return ok; }
+function saveNavCfg(cfg) { const ok = cfgSave('dp.navcfg', cfg); renderNav(); pushState(); return ok; }
 function defaultTab() {
   const dt = DB.settings().defaultTab || 'today';
   const n = navCfg().find(x => x.k === dt);

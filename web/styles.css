@@ -1603,6 +1603,35 @@ input[type="range"] { height: 30px; }
 .fresh-x { flex: 0 0 auto; width: 44px; height: 44px; margin: -10px 0; padding: 0; border: 0;
   background: none; color: var(--text-faint); font-size: 15px; cursor: pointer; }
 
+/* ---------- Morning intention: the Log slot, the day page, the Stats card ----------
+   Variables only, plus the shared .card / .seg-row / .btn / input rules, so every style
+   (Midnight, Paper, Luxe, Aurora, Bloom, Clay, Dot, Glass) and both modes carry it. */
+.intent-card { padding-top: 14px; padding-bottom: 14px; }
+.intent-eyebrow { display: block; font: 700 11px/1.3 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.intent-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.intent-row input { flex: 1 1 auto; min-width: 0; width: auto; }
+.intent-row .btn { flex: 0 0 auto; min-height: 44px; }
+.intent-line { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.intent-text { flex: 1 1 auto; min-width: 0; font: 600 16.5px/1.35 var(--font-display); color: var(--text); overflow-wrap: anywhere; }
+.intent-edit { flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; margin: -10px -10px -10px 0; padding: 0;
+  border: 0; background: none; color: var(--text-faint); cursor: pointer; }
+.intent-q { margin: 12px 0 8px; font-size: 13px; font-weight: 600; color: var(--text-dim); }
+.intent-seg .seg-btn { flex: 1 1 0; min-width: 0; }
+input.intent-note { width: 100%; margin-top: 10px; }
+.hd-intent .intent-text { display: block; }
+.intent-rate { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 2px 0 12px; }
+.intent-rate b { font: 800 30px/1 var(--font-display); color: var(--text); font-variant-numeric: tabular-nums; }
+.intent-rate span { font-size: 12.5px; color: var(--text-dim); }
+.intent-bar { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--bg-input); }
+.intent-bar i, .intent-legend i { display: block; min-width: 0; }
+.intent-bar .y, .intent-legend .y { background: var(--accent); }
+.intent-bar .p, .intent-legend .p { background: color-mix(in srgb, var(--accent) 45%, var(--bg-input)); }
+.intent-bar .n, .intent-legend .n { background: var(--border-hi); }
+.intent-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 2px; font-size: 12px; color: var(--text-dim); }
+.intent-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.intent-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.intent-legend b { color: var(--text); }
+
 /* Delete-everything gauntlet. Visually heavier than any other settings block on purpose —
    this is the one action in the app with no undo. */
 .wipe-box { margin-top: 4px; padding: 12px; border-radius: 12px;
@@ -4690,3 +4719,37 @@ html.locked #alarm { z-index: 400; }
 .otd-mem > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .otd-mem svg { flex: 0 0 auto; color: color-mix(in srgb, var(--oc) 60%, var(--text-dim)); }
 .otd-mem i { font-style: normal; color: var(--text-faint); }
+
+/* v281 Your year */
+.yr-months { display: flex; align-items: flex-end; gap: 4px; height: 132px; margin-top: 4px; }
+.yr-m { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; }
+.yr-m > i { display: block; width: 100%; border-radius: 6px 6px 3px 3px; background: var(--bg-input); }
+.yr-m > b { font-size: 10px; font-weight: 700; color: var(--text-dim); min-height: 12px; }
+.yr-m > span { font-size: 11px; font-weight: 700; color: var(--text-dim); }
+.yr-m.none > span { opacity: .45; }
+.yr-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.yr-tags > span, .yr-tags > button { padding: 4px 10px; border: 0; border-radius: 99px; background: var(--bg-input); font: 600 12.5px/1.4 var(--font-ui); color: var(--text); cursor: pointer; }
+.yr-tags em { font-style: normal; color: var(--text-dim); margin-left: 2px; }
+.yr-quote { margin: 14px 0 0; padding: 12px 14px; border-left: 3px solid var(--accent); border-radius: 0 12px 12px 0; background: var(--bg-input); font-size: 14px; line-height: 1.45; color: var(--text); }
+.yr-quote cite { display: block; margin-top: 6px; font-style: normal; font-size: 12px; color: var(--text-dim); }
+.yr-vs { flex: 0 0 auto; font-size: 12.5px; color: var(--text-dim); }
+.yr-vs b { color: var(--text); }
+.yr-d.up { color: var(--good, #16a34a); }
+.yr-d.down { color: var(--bad, #dc2626); }
+.linkbtn { background: none; border: 0; padding: 0; margin-left: 2px; color: var(--accent-ink); font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.yp-nav { display: inline-flex; gap: 4px; margin-left: auto; }
+.yp-sub { margin: -4px 0 10px; }
+.yp-nav .mr-nav { width: 32px; height: 32px; font-size: 18px; border-radius: 10px; background: var(--bg-input); color: var(--text); }
+.otd-shuf { margin-left: auto; margin-right: 10px; padding: 8px 4px; border: 0; background: none; font: 600 12.5px/1 var(--font-ui); color: var(--accent-ink); cursor: pointer; }
+.th-months { height: 96px; margin-top: 14px; }
+.th-mention { display: block; width: 100%; text-align: left; padding: 10px 0; border: 0; border-top: 1px solid var(--border); background: none; font: inherit; color: var(--text); cursor: pointer; }
+.th-mention:first-of-type { border-top: 0; }
+.th-d { display: block; font-size: 12px; font-weight: 700; color: var(--text-dim); margin-bottom: 3px; }
+.th-t { display: block; font-size: 13.5px; line-height: 1.45; }
+.th-card { min-height: 0; }
+.ch-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 0; border: 0; border-top: 1px solid var(--border); background: none; font: inherit; text-align: left; cursor: pointer; }
+.ch-row:first-of-type { border-top: 0; }
+.ch-n { font-size: 14.5px; font-weight: 700; color: var(--text); }
+.ch-r { font-size: 12.5px; color: var(--text-dim); }
+.ch-going { display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; font-size: 14px; color: var(--text); }
+.hd-tagrow { margin-top: 10px; }

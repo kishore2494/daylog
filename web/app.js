@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v283';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v284';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -727,7 +727,8 @@ function lockRender() {
   const dots = Array.from({ length: n }, (_, i) => `<span class="lk-dot${i < k.buf.length ? ' on' : ''}"></span>`).join('');
   const off = wait || k.busy ? ' disabled' : '';
   const key = d => `<button class="lk-key" data-lk-key="${d}"${off}>${d}</button>`;
-  const ok = k.mode === 'set1' ? `<button class="lk-key lk-fn" data-lk-key="ok"${k.buf.length < 4 || off ? ' disabled' : ''}>OK</button>` : '<span></span>';
+  const ok = k.mode === 'set1' ? `<button class="lk-key lk-fn" data-lk-key="ok"${k.buf.length < 4 || off ? ' disabled' : ''}>OK</button>`
+    : k.mode === 'unlock' && bioOn() ? bioKeyHTML() : '<span></span>';   // build 124: the fingerprint, even during a PIN wait
   el.innerHTML = `${head}
     <div class="lk-dots${k.shake ? ' lk-shake' : ''}" role="img" aria-label="${k.buf.length} of ${n} digits">${dots}</div>
     <p class="lk-msg" aria-live="polite">${waitMsg || escapeHtml(k.msg)}</p>
@@ -761,7 +762,7 @@ async function lockKey(d) {
   if (!good) { lockFailed(); k.buf = ''; k.msg = 'Wrong PIN'; k.shake = true; lockRender(); return; }
   lockFailClear();
   if (k.mode === 'unlock') { lockHide(); return; }
-  if (k.then === 'off') { localStorage.removeItem('dp.lock'); lockHide(); lockSettingsRefresh(); toast('App lock is off'); return; }
+  if (k.then === 'off') { localStorage.removeItem('dp.lock'); bioOff(); lockHide(); lockSettingsRefresh(); toast('App lock is off'); return; }
   if (k.then === 'change') { _lk = { mode: 'set1', buf: '', msg: '', change: true }; lockRender(); return; }
   if (k.then === 'code') { await lockCodeStep(Object.assign({}, c), false); return; }
 }
@@ -796,7 +797,7 @@ async function lockRecover() {
   k.busy = false;
   if (_lk !== k) return;
   if (!good) { lockFailed(); k.msg = 'That code does not match'; lockRender(); return; }
-  lockFailClear(); localStorage.removeItem('dp.lock'); lockHide();
+  lockFailClear(); localStorage.removeItem('dp.lock'); bioOff(); lockHide();
   // Land on Settings ▸ App lock, so a new PIN is one tap away.
   try { navigateTo('settings'); settingsPage = 'lock'; renderSettings(); window.scrollTo(0, 0); } catch (e) {}
   toast('Unlocked. The lock is off now: set a new PIN here.');
@@ -820,6 +821,7 @@ function lockBackPress() {
    person was away for less than the chosen time. A Settings step left open for longer turns
    into the real lock, or Cancel would open the app for whoever picks the phone up. */
 function lockAway() {
+  if (_bio && _bio.busy) _bio.paused = true;   // build 124: something came over an open fingerprint prompt (see bioUnlock)
   if (!lockOn() || _lockAway) return;
   _lockAway = Date.now(); _lockAwayMono = lockMono();
   if (!_lk) lockShow('unlock', { soft: true });
@@ -835,12 +837,13 @@ function lockBack() {
   else if (away + 5000 < mono) away = Infinity;
   const k = _lk; if (!k || !lockOn()) return;
   const m = lockAfterMin(), limit = m ? m * 60000 : LOCK_GRACE_MS;
-  if (k.mode === 'unlock' && k.soft) { if (away < limit) lockHide(); else { k.soft = false; lockRender(); } return; }
-  if (k.mode !== 'unlock' && away >= limit) lockShow('unlock');
+  if (k.mode === 'unlock' && k.soft) { if (away < limit) lockHide(); else { k.soft = false; lockRender(); bioAuto(); } return; }
+  if (k.mode !== 'unlock' && away >= limit) { lockShow('unlock'); bioAuto(); return; }
+  if (k.mode === 'unlock') bioAuto();   // build 124: it was already up, and leaving closed its fingerprint prompt
 }
 function lockBoot() {
-  if (lockOn()) lockShow('unlock'); else document.documentElement.classList.remove('locked');
-  document.addEventListener('visibilitychange', () => { if (document.hidden) lockAway(); else lockBack(); });
+  if (lockOn()) { lockShow('unlock'); bioAuto(); } else document.documentElement.classList.remove('locked');
+  document.addEventListener('visibilitychange', () => { if (document.hidden) lockAway(); else { lockBack(); bioRecheck(); } });
   // Some Android shells skip visibilitychange; the App plugin's pause/resume covers them. Both
   // handlers are idempotent, so getting both events is harmless.
   try {
@@ -855,6 +858,8 @@ function lockBoot() {
     if (t.closest('#lk-forgot') && _lk) { _lk.mode = 'recover'; _lk.buf = ''; _lk.msg = ''; lockRender(); const i = document.getElementById('lk-codein'); if (i) i.focus(); return; }
     if (t.closest('#lk-back') && _lk) { _lk.mode = 'unlock'; _lk.msg = ''; lockRender(); return; }
     if (t.closest('#lk-recover')) { lockRecover(); return; }
+    if (t.closest('#lk-bio')) { bioUnlock(false); return; }
+    if (t.closest('[data-lock-bio]')) { bioToggle(); return; }
     if (t.closest('#lk-copy') && _lk) {
       const code = _lk.code;
       (async () => { try { await navigator.clipboard.writeText(code); toast('Copied'); } catch (e) { toast('Could not copy here. Write it down instead.', true); } })();
@@ -914,8 +919,125 @@ function lockCardHTML() {
         <button class="btn btn-ghost btn-sm" id="lock-change">Change PIN</button>
         <button class="btn btn-ghost btn-sm" id="lock-code">New recovery code</button>
       </div>
+      ${bioRowHTML()}
       <div class="btn-row"><button class="btn btn-ghost btn-sm lk-off" id="lock-off">Turn the lock off</button></div>
       ${note}</div>`;
+}
+/* ---------- build 124: fingerprint unlock, on top of the PIN ----------
+   DaylogBiometric (BiometricPlugin.java) exists only in native builds 124+. Older builds
+   (121–123) load this same site without it, and so does a browser: bioPlugin() is null there,
+   the switch never shows, and the lock works exactly as before.
+   The PIN stays. The fingerprint is a shortcut past the keypad, never a replacement: it needs a
+   PIN lock to exist, it only opens the unlock screen (Change PIN, a new recovery code and Turn
+   off still ask for the PIN), turning the lock off or using the recovery code switches it off
+   too, and a cancel, a lockout or any error just leaves the keypad. The away/back timing and
+   the clock-back checks in lockBack() decide WHEN the lock is up; this only adds a way through.
+   dp.lockbio = { on } — a settings-like store saved with cfgSave but NOT in CFG_SYNC, and in
+   BACKUP_EXCLUDED: fingerprints belong to this phone, and a sync or a restore onto another one
+   must never switch it on without the one successful touch that turning it on asks for. */
+var BIO_DELAY_MS = 300;    // the auto prompt waits for the app to be fully back in front
+var BIO_GAP_MS = 1500;     // …and never comes this soon after one closed (some phones pause the app behind it)
+var BIO_STALE_MS = 45000;  // a prompt that never answered stops blocking a retry (the native side gives up at 30 s)
+var BIO_QUICK_MS = 800;    // an auto prompt cancelled sooner than this was interrupted, not refused (see bioUnlock)
+var _bio = { avail: null, checking: false, busy: false, busyAt: 0, closedAt: null, seq: 0, paused: false };
+function bioPlugin() {
+  try {
+    const p = window.Capacitor && window.Capacitor.Plugins, b = p && p.DaylogBiometric;
+    return b && typeof b.authenticate === 'function' && typeof b.isAvailable === 'function' ? b : null;
+  } catch (e) { return null; }
+}
+function bioOn() { return lockOn() && !!bioPlugin() && objOf(safeParse(localStorage.getItem('dp.lockbio'), null)).on === true; }
+function bioOff() { localStorage.removeItem('dp.lockbio'); }
+function bioBusy() { return _bio.busy && lockMono() - _bio.busyAt < BIO_STALE_MS; }
+/* What the phone can do: asked once, and again on every return to Daylog (a fingerprint may have
+   been added or removed in Android Settings meanwhile). */
+async function bioCheck() {
+  const p = bioPlugin(); if (!p || _bio.checking) return _bio.avail;
+  _bio.checking = true;
+  let a;
+  try {
+    const r = await p.isAvailable();
+    a = { available: !!(r && r.available === true), enrolled: !!(r && r.enrolled === true), reason: String((r && r.reason) || '') };
+  } catch (e) { a = { available: false, enrolled: false, reason: 'error' }; }
+  _bio.checking = false;
+  const changed = JSON.stringify(a) !== JSON.stringify(_bio.avail);
+  _bio.avail = a;
+  if (changed) lockSettingsRefresh();
+  return a;
+}
+function bioRecheck() { if (lockOn() && bioPlugin()) bioCheck(); }
+/* One prompt at a time. Settles to { ok: true } or { ok: false, reason, ms }; never throws.
+   ms = how long the prompt was up, from the native side (null if it did not say). */
+async function bioAsk(title, subtitle) {
+  const p = bioPlugin(); if (!p) return { ok: false, reason: 'missing', ms: null };
+  if (bioBusy()) return { ok: false, reason: 'busy', ms: null };
+  const seq = ++_bio.seq; _bio.busy = true; _bio.busyAt = lockMono(); _bio.paused = false;
+  let r = null;
+  try { r = await p.authenticate({ title, subtitle: subtitle || '' }); } catch (e) {}
+  if (seq === _bio.seq) { _bio.busy = false; _bio.closedAt = lockMono(); }
+  return r && r.ok === true ? { ok: true } : { ok: false, reason: String((r && r.reason) || 'error'), ms: r && Number.isFinite(r.ms) ? r.ms : null };
+}
+/* Words for a prompt that did not pass. A cancel or "Use PIN" says nothing: the keypad is there. */
+function bioWhy(reason, where) {
+  const quiet = ['canceled', 'use-pin', 'timeout', 'busy', 'not-ready', 'missing'];
+  if (quiet.includes(reason)) return '';
+  const lock = where === 'lock';
+  if (reason === 'lockout') return lock ? 'Too many tries with the fingerprint. Use your PIN.' : 'too many tries, wait a little and try again';
+  if (reason === 'lockout-permanent') return lock ? 'Fingerprint is paused until you unlock the phone itself. Use your PIN.' : 'unlock the phone with its own PIN first';
+  if (reason === 'none-enrolled') return lock ? 'This phone has no fingerprint saved now. Use your PIN.' : 'add a fingerprint in Android Settings first';
+  return lock ? 'The fingerprint did not work this time. Use your PIN.' : 'the fingerprint sensor did not answer';
+}
+/* The lock screen: the fingerprint key opens the prompt, and on a return to a locked Daylog it
+   opens by itself (bioAuto). A pass takes the lock down, like the right PIN does. */
+async function bioUnlock(auto, retried) {
+  const k = _lk; if (!k || k.mode !== 'unlock' || k.soft || !bioOn()) return;
+  const t0 = lockMono(), r = await bioAsk('Unlock Daylog', '');
+  const now = _lk; if (!now || (now.mode !== 'unlock' && now.mode !== 'recover') || now.soft) return;   // the PIN got there first
+  if (r.ok) { lockFailClear(); lockHide(); return; }
+  /* An auto prompt that could not show yet, or that something else closed. Android evicts the
+     prompt when another window comes up over Daylog (on the test phone, the notification-permission
+     ask that runs at launch), reports it as a person's cancel, and androidx may hand it over only
+     once Daylog is back in front. So a cancel counts as an interruption when Daylog was paused
+     while the prompt was open, or it closed faster than a person can react (the native ms; the
+     page's own clock is late at launch). One quiet retry; "Use PIN" is never retried. */
+  const interrupted = r.reason === 'canceled' && (_bio.paused || (r.ms != null ? r.ms : lockMono() - t0) < BIO_QUICK_MS);
+  if (auto && !retried && (r.reason === 'not-ready' || interrupted)) { setTimeout(() => { if (!document.hidden && !bioBusy()) bioUnlock(true, true); }, 700); return; }
+  const m = bioWhy(r.reason, 'lock');
+  if (m && now.mode === 'unlock') { now.msg = m; lockRender(); }
+}
+function bioAuto() {
+  if (!_lk || !bioOn()) return;
+  setTimeout(() => {
+    const k = _lk;
+    if (!k || k.mode !== 'unlock' || k.soft || document.hidden || bioBusy()) return;
+    if (_bio.closedAt != null && lockMono() - _bio.closedAt < BIO_GAP_MS) return;
+    bioUnlock(true);
+  }, BIO_DELAY_MS);
+}
+function bioKeyHTML() {
+  return `<button class="lk-key lk-fn lk-bio" id="lk-bio" aria-label="Unlock with fingerprint"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.81 4.47c-.08 0-.16-.02-.23-.06C15.66 3.42 14 3 12.01 3c-1.98 0-3.86.47-5.57 1.41-.24.13-.54.04-.68-.2-.13-.24-.04-.55.2-.68C7.82 2.52 9.86 2 12.01 2c2.13 0 3.99.47 6.03 1.52.25.13.34.43.21.67-.09.18-.26.28-.44.28zM3.5 9.72c-.1 0-.2-.03-.29-.09-.23-.16-.28-.47-.12-.7.99-1.4 2.25-2.5 3.75-3.27C9.98 4.04 14 4.03 17.15 5.65c1.5.77 2.76 1.86 3.75 3.25.16.22.11.54-.12.7-.23.16-.54.11-.7-.12-.9-1.26-2.04-2.25-3.39-2.94-2.87-1.47-6.54-1.47-9.4.01-1.36.7-2.5 1.7-3.4 2.96-.08.14-.23.21-.39.21zm6.25 12.07c-.13 0-.26-.05-.35-.15-.87-.87-1.34-1.43-2.01-2.64-.69-1.23-1.05-2.73-1.05-4.34 0-2.97 2.54-5.39 5.66-5.39s5.66 2.42 5.66 5.39c0 .28-.22.5-.5.5s-.5-.22-.5-.5c0-2.42-2.09-4.39-4.66-4.39-2.57 0-4.66 1.97-4.66 4.39 0 1.44.32 2.77.93 3.85.64 1.15 1.08 1.64 1.85 2.42.19.2.19.51 0 .71-.11.1-.24.15-.37.15zm7.17-1.85c-1.19 0-2.24-.3-3.1-.89-1.49-1.01-2.38-2.65-2.38-4.39 0-.28.22-.5.5-.5s.5.22.5.5c0 1.41.72 2.74 1.94 3.56.71.48 1.54.71 2.54.71.24 0 .64-.03 1.04-.1.27-.05.53.13.58.41.05.27-.13.53-.41.58-.57.11-1.07.12-1.21.12zM14.91 22c-.04 0-.09-.01-.13-.02-1.59-.44-2.63-1.03-3.72-2.1-1.4-1.39-2.17-3.24-2.17-5.22 0-1.62 1.38-2.94 3.08-2.94 1.7 0 3.08 1.32 3.08 2.94 0 1.07.93 1.94 2.08 1.94s2.08-.87 2.08-1.94c0-3.77-3.25-6.83-7.25-6.83-2.84 0-5.44 1.58-6.61 4.03-.39.81-.59 1.76-.59 2.8 0 .78.07 2.01.67 3.61.1.26-.03.55-.29.64-.26.1-.55-.04-.64-.29-.49-1.31-.73-2.61-.73-3.96 0-1.2.23-2.29.68-3.24 1.33-2.79 4.28-4.6 7.51-4.6 4.55 0 8.25 3.51 8.25 7.83 0 1.62-1.38 2.94-3.08 2.94s-3.08-1.32-3.08-2.94c0-1.07-.93-1.94-2.08-1.94s-2.08.87-2.08 1.94c0 1.71.66 3.31 1.87 4.51.95.94 1.86 1.46 3.27 1.85.27.07.42.35.35.61-.05.23-.26.38-.47.38z"/></svg></button>`;
+}
+/* Settings ▸ App lock: the switch shows only on a phone that has a fingerprint saved. Turning it
+   on asks for one successful touch first; turning it off needs nothing (it only takes a way in away). */
+function bioRowHTML() {
+  if (!lockOn() || !bioPlugin()) return '';
+  if (!_bio.avail) { bioCheck(); return ''; }
+  if (!_bio.avail.available) return '';
+  if (!_bio.avail.enrolled) return `<p class="hint lk-bio-hint">Add a fingerprint in your phone's Settings to unlock Daylog with it.</p>`;
+  const on = bioOn();
+  return `<div class="at-row lk-bio-row">
+        <div class="at-txt"><div class="at-lbl">Unlock with fingerprint</div>
+          <div class="at-sub">${on ? 'On · your PIN still works, and is still needed to change or turn off the lock' : 'Your PIN stays as well'}</div></div>
+        <button class="at-tog ${on ? 'on' : ''}" ${togAria(on, 'Unlock with fingerprint')} data-lock-bio><span class="at-knob"></span></button>
+      </div>`;
+}
+async function bioToggle() {
+  if (bioOn()) { bioOff(); lockSettingsRefresh(); toast('Fingerprint unlock is off. Your PIN opens Daylog.'); return; }
+  if (!lockOn() || !bioPlugin() || bioBusy()) return;
+  const r = await bioAsk('Turn on fingerprint unlock', 'Touch the sensor to confirm');
+  if (!r.ok || !lockOn()) { const why = bioWhy(r.reason, 'settings'); lockSettingsRefresh(); toast('Fingerprint unlock stays off' + (why ? ': ' + why : '')); return; }
+  if (!cfgSave('dp.lockbio', { on: true })) { toast('Could not save that', true); return; }
+  lockSettingsRefresh(); toast('Fingerprint unlock is on. Your PIN still works too.');
 }
 lockBoot();
 
@@ -2156,8 +2278,9 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w45',
+  v: 'w46',
   items: [
+    '🌌 <b>Focus opens on Focus space</b> — your scene, sounds and timer, with the tabs still below. Sounds start only when you start a focus or turn them on. Want the plain Pomodoro? Tap <b>Simple timer</b>. Timebox has its own tab.',
     '🌌 <b>Focus space</b> — on the Focus screen, open a calm full-screen scene: an old library, a rainy café, a snow cabin and more, or your own photo. Mix rain, waves, café and other sounds, each with its own volume. Your Pomodoro and today\'s tasks sit on top, and every session still logs as before.',
     '🌅 <b>Morning intention (optional)</b> — one line in the morning, "Today I want to…", and in the evening the Log asks if it happened: Yes, Partly or Not today. It never touches your streak. Switch it on in Settings ▸ Log screen.',
     '🛠️ <b>Lots of fixes</b> — focus minutes in Stats no longer change when you change the focus length; Back closes the year cards, tag and chapter pages; reminders keep ringing when Daylog stays open for days or you change time zone; a backup restore can no longer push older data over your Google Sheet; empty days no longer count in History, Calendar or Stats; #tags with hyphens or Tamil and Hindi letters are counted whole; spreadsheet import copes with odd files.',
@@ -8745,7 +8868,7 @@ function pomoState() {
   if (p && p.cfg) return p;
   return { cfg: Object.assign({}, POMO_DEFAULTS), run: null, done: { d: todayStr(), n: 0 } };
 }
-let focusMode = 'pomo';   // 'pomo' | 'timebox'
+let focusMode = null;   // 'space' (Focus space, the default) | 'pomo' (Simple timer) | 'timebox'; null until read from dp.focusspace's `view`
 const POMO_NOTIF_ID = 750;
 
 function pomoDoneToday(p) { return (p.done && p.done.d === todayStr()) ? p.done.n : 0; }
@@ -8898,11 +9021,21 @@ function renderFocus() {
     try { pomoChime(); } catch (e) {}
     if (navigator.vibrate) navigator.vibrate([300, 120, 300]);
   }
-  const p = pomoState();
-  document.getElementById('screen-sub').textContent = focusMode === 'pomo' ? '🍅 Pomodoro' : '📦 Timebox — plan your day';
-  document.getElementById('s-focus').innerHTML = `
+  if (!FS_VIEWS.includes(focusMode)) focusMode = fsCfg().view;
+  const p = pomoState(), sf = document.getElementById('s-focus');
+  document.getElementById('screen-sub').textContent = focusMode === 'timebox' ? '📦 Timebox — plan your day' : focusMode === 'pomo' ? '⏱ Simple timer' : '🌌 Focus space';
+  /* Focus space IS the tab's page: docked under the bottom nav (see FOCUS SPACE below). A
+     re-render (a Pomodoro tap, a sync, a theme change) only repaints it; it is opened only while
+     the Focus tab is the one showing, never by a Pomodoro change made from another screen. */
+  if (focusMode === 'space') {
+    if (!_fs) sf.innerHTML = '';
+    if (sf.classList.contains('on')) { if (!_fs) fsOpen(); else { fsTimerPaint(_fs, true); fsAudioSync(_fs); } }
+    return;
+  }
+  if (_fs) fsClose();
+  sf.innerHTML = `
     <div class="focus-toggle">
-      <button class="ftog ${focusMode==='pomo'?'on':''}" data-focusmode="pomo">🍅 Pomodoro</button>
+      <button class="ftog ${focusMode==='timebox'?'':'on'}" data-focusmode="space">🌌 Focus space</button>
       <button class="ftog ${focusMode==='timebox'?'on':''}" data-focusmode="timebox">📦 Timebox</button>
     </div>
     ${focusMode === 'pomo' ? pomoHTML(p) : timeboxHTML()}`;
@@ -8937,7 +9070,7 @@ function pomoHTML(p) {
           : `<button class="btn btn-ghost" data-pomo="pause">⏸ Pause</button><button class="btn btn-ghost" data-pomo="skip">⏭ Skip</button><button class="btn btn-ghost" data-pomo="reset" aria-label="End this session">⏹ End</button>`}
       </div>
       <div class="pomo-done">🍅 <b>${pomoDoneToday(p)}</b> completed today</div>
-      <button type="button" class="btn btn-ghost fs-entry" data-fs-open>${icon('image', 18)}<span>Focus space</span><span class="fs-entry-sub">scenes &amp; sounds</span></button>
+      <button type="button" class="btn btn-ghost fs-entry" data-focusmode="space">${icon('image', 18)}<span>Back to Focus space</span></button>
     </div>
     <div class="card">
       <h2>Settings</h2>
@@ -9069,7 +9202,7 @@ document.addEventListener('click', (ev) => {
   const sf = document.getElementById('s-focus');
   if (!sf || !sf.classList.contains('on')) return;
   const fm = ev.target.closest('[data-focusmode]');
-  if (fm) { focusMode = fm.dataset.focusmode; renderFocus(); return; }
+  if (fm) { focusViewSet(fm.dataset.focusmode); return; }
   const pc = ev.target.closest('[data-pomo]');
   if (pc) { const a = pc.dataset.pomo;
     if (a === 'start-focus') pomoStart('focus');
@@ -9177,8 +9310,22 @@ setInterval(() => {
 }, 1000);
 
 /* ============================================================
-   FOCUS SPACE  (a full-screen scene with ambient sounds over the Pomodoro)
-   Opened from the Focus screen's Pomodoro card; ✕, Escape or Android Back closes it.
+   FOCUS SPACE  (a scene with ambient sounds over the Pomodoro: the Focus tab's own page)
+   The Focus tab has two views, 🌌 Focus space (the default) and 📦 Timebox, and a third one
+   behind a small button in the space: Simple timer, the classic Pomodoro card. The last one
+   picked is remembered (dp.focusspace.view).
+   - Docked: the space fills the screen down to the bottom nav, which stays usable; the
+     Space/Timebox switch sits in its top bar. ⛶ makes it full screen over the nav (the v283
+     overlay); ⛶ again, Escape or Android Back brings it back docked. Back in docked mode closes
+     an open panel, else it is the tab's Back. Leaving the tab, or picking Timebox / Simple timer,
+     closes the space: canvas stopped, sounds faded and suspended, wake lock let go.
+   - Sound never starts because the tab opened. It plays while a focus session runs (not
+     paused), or once you switch sound on here (a sound, the volume, the speaker button), and
+     never when muted. That choice lasts while the app is open, so coming back to the tab with
+     sound on (or a session running) brings it back.
+   - Wake lock: held while a session runs in the space, or in full screen. A docked space with
+     no session is just a tab you are looking at, so the screen may sleep as on any other tab.
+     An app-update reload also waits while a session runs, the sound plays or it is full screen.
    - The timer IS the Pomodoro above: its buttons call pomoStart / pomoPause / pomoResume /
      pomoAdvance(false, true) / pomoReset, and the space's 1-second tick only READS pomoState().
      There is no second timer, so a session logs exactly as it does from the Focus screen
@@ -9192,12 +9339,12 @@ setInterval(() => {
      prefers-reduced-motion.
    - Sounds: rain, wind, waves, brown and pink noise are made here (Web Audio); fireplace, café
      and birdsong are 36-second CC0 loops (site/focus/<id>.m4a), fetched when first switched on.
-     The AudioContext is made on the tap that opens the space and suspended when it closes.
+     The AudioContext is made the first time sound is wanted and suspended whenever it is not.
      Daylog does not pause the sounds when the app goes to the background; Android may.
    - Offline: sw.js does NOT precache site/focus/ (about 1.8 MB most installs never use). It
      caches each file the first time it is fetched, cache-first, in a cache a release keeps.
    - dp.focusspace = { scene, master, muted, mixes: { <scene>: { <sound>: { on, v } } }, photo,
-     photoLayer }: settings-like, saved through cfgSave, in BACKUP_KEYS, NOT synced: "Your photo"
+     photoLayer, view }: settings-like, saved through cfgSave, in BACKUP_KEYS, NOT synced: "Your photo"
      is on this phone only and the levels suit this phone's speaker or headphones.
    - "Your photo" is an ordinary photo record (IndexedDB, ctx 'focus', one at a time): it rides
      the backup's media section like every photo and never leaves the phone otherwise.
@@ -9226,7 +9373,8 @@ const FS_SOUNDS = [
 ];
 const FS_LAYERS = [['none', 'Still'], ['rain', 'Rain on glass'], ['snow', 'Snow'], ['dust', 'Dust in light'], ['fireflies', 'Fireflies'],
   ['stars', 'Drifting stars'], ['embers', 'Embers'], ['neon', 'City lights'], ['sparkle', 'Sparkles']];
-const FS_DEFAULT = { scene: 'library', master: 0.8, muted: false, photoLayer: 'rain' };
+const FS_DEFAULT = { scene: 'library', master: 0.8, muted: false, photoLayer: 'rain', view: 'space' };
+const FS_VIEWS = ['space', 'pomo', 'timebox'];   // the Focus tab's views: Focus space, Simple timer, Timebox
 /* Each sound's gain at full volume, so one slider position sounds about as loud for every sound:
    each chain was rendered for 24 s in an OfflineAudioContext (headless Chromium), K-weighted and
    measured (rain -17.2, wind -31.4, waves -27.4, fire -18.0, café -19.2, birds -20.2, brown -20.6,
@@ -9241,7 +9389,8 @@ function fsCfg() {
   const raw = objOf(safeParse(localStorage.getItem('dp.focusspace'), null));
   const out = { scene: fsScene(raw.scene) ? raw.scene : FS_DEFAULT.scene, master: fsClamp01(raw.master, FS_DEFAULT.master),
     muted: raw.muted === true, mixes: {}, photo: typeof raw.photo === 'string' && /^[\w-]{1,40}$/.test(raw.photo) ? raw.photo : '',
-    photoLayer: FS_LAYERS.some(l => l[0] === raw.photoLayer) ? raw.photoLayer : FS_DEFAULT.photoLayer };
+    photoLayer: FS_LAYERS.some(l => l[0] === raw.photoLayer) ? raw.photoLayer : FS_DEFAULT.photoLayer,
+    view: FS_VIEWS.includes(raw.view) ? raw.view : FS_DEFAULT.view };   // nothing stored (the tab used to open on the Pomodoro, unsaved): everyone starts on the space
   Object.keys(objOf(raw.mixes)).forEach(sid => {
     if (!fsScene(sid)) return;
     const m = objOf(raw.mixes[sid]), clean = {};
@@ -9251,6 +9400,13 @@ function fsCfg() {
   return out;
 }
 function fsSaveCfg(cfg) { return cfgSave('dp.focusspace', cfg); }   // not in CFG_SYNC: stays on this phone (see above)
+/* The Focus tab's view, remembered. An open space's cfg is the live copy, so it carries it too. */
+function focusViewSet(v) {
+  if (!FS_VIEWS.includes(v)) return;
+  focusMode = v;
+  const c = _fs ? _fs.cfg : fsCfg(); c.view = v; fsSaveCfg(c);
+  renderFocus();
+}
 /* A scene's mix, every sound present: the one saved for it, else the scene's own. */
 function fsMix(cfg, sid) {
   const sc = fsScene(sid) || FS_SCENES[0], saved = cfg.mixes[sc.id], out = {};
@@ -9277,6 +9433,9 @@ const FS_IC = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="2.5"/>',
   sliders: '<path d="M4 21v-6M4 11V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1.5 15h5M9.5 8h5M17.5 16h5"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  full: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  unfull: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+  timer: '<circle cx="12" cy="14" r="7.5"/><path d="M10 2.5h4M12 14l3-3"/>',
 };
 function fsIc(n, s) {
   s = s || 20; const p = FS_IC[n];
@@ -9286,7 +9445,26 @@ function fsIc(n, s) {
 
 /* ---------- sound ---------- */
 let _fsAu = null;   // { ctx, master, voices: { id: { out, srcs, stopT } }, bufs, loading, gen }
-function fsAudioUp() {   // called from a tap only: browsers start an AudioContext for a gesture
+let _fsArmed = false;   // sound was switched on in the space since the app opened (see the header)
+function fsAudioOk() { return !!(window.AudioContext || window.webkitAudioContext); }
+function fsRunning() { const r = pomoState().run; return !!(r && !r.paused); }
+function fsWants(F) { return !F.cfg.muted && (_fsArmed || fsRunning()); }
+/* Bring the sound in line with fsWants: up (fading in) or down (faded, then suspended). Called
+   on every tap that can change it and from the space's 1-second tick (a session started or
+   paused from a notification). A context made outside a tap may start suspended; the next tap
+   in the space resumes it. */
+function fsAudioSync(F) {
+  if (!F || _fs !== F) return;
+  const want = fsWants(F);
+  if (want !== F.audible) {
+    F.audible = want;
+    if (want) { if (fsAudioUp()) { _fsAu.gen++; fsMixApply(); } }   // gen++ cancels a fade-out still running
+    else fsAudioDown();
+    fsMutePaint(F);
+  }
+  fsHoldSync(F);
+}
+function fsAudioUp() {   // browsers start an AudioContext for a gesture; fsAudioSync runs on taps
   if (_fsAu) { fsResume(); return _fsAu; }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
   let ctx; try { ctx = new AC(); } catch (e) { return null; }
@@ -9415,16 +9593,17 @@ function fsSoundFailed(id) {
 }
 function fsMasterApply() {
   const A = _fsAu, F = _fs; if (!A || !F) return;
-  A.master.gain.setTargetAtTime(F.cfg.muted ? 0 : fsCurve(F.cfg.master), A.ctx.currentTime, 0.15);
+  A.master.gain.setTargetAtTime(F.cfg.muted || !F.audible ? 0 : fsCurve(F.cfg.master), A.ctx.currentTime, 0.15);
 }
-function fsMixApply() { const F = _fs; if (!F) return; FS_SOUNDS.forEach(s => fsVoice(s.id, F.mix[s.id])); fsMasterApply(); }
-/* Closing: fade out, stop every source, free the decoded loops (~7 MB each) and suspend. */
+function fsMixApply() { const F = _fs; if (!F || !F.audible) return; FS_SOUNDS.forEach(s => fsVoice(s.id, F.mix[s.id])); fsMasterApply(); }
+/* Quiet (closing, leaving the tab, a pause, mute): fade out, stop every source, free the
+   decoded loops (~7 MB each) and suspend. */
 function fsAudioDown() {
   const A = _fsAu; if (!A) return;
   const gen = ++A.gen;
   try { A.master.gain.setTargetAtTime(0, A.ctx.currentTime, 0.08); } catch (e) {}
   setTimeout(() => {
-    if (A.gen !== gen || _fs) return;   // opened again in the meantime
+    if (A.gen !== gen || (_fs && _fs.audible)) return;   // wanted again in the meantime
     Object.keys(A.voices).forEach(fsVoiceDrop);
     A.bufs = {};
     try { const p = A.ctx.suspend(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
@@ -9599,11 +9778,18 @@ function fsFxStart(F) {
 }
 function fsFxSize(F) {
   const fx = F.fx; if (!fx || !fx.x) return;
-  const W = window.innerWidth || 360, H = window.innerHeight || 640, dpr = Math.min(1.5, window.devicePixelRatio || 1);   // 1.5x is sharp enough for soft dots, and half the pixels of 3x
+  // docked, the canvas stops at the bottom nav: no particles under its frosted glass, which would re-blur every frame
+  const W = fx.cv.clientWidth || window.innerWidth || 360, H = fx.cv.clientHeight || window.innerHeight || 640, dpr = Math.min(1.5, window.devicePixelRatio || 1);   // 1.5x is sharp enough for soft dots, and half the pixels of 3x
   fx.cv.width = Math.round(W * dpr); fx.cv.height = Math.round(H * dpr); fx.x.setTransform(dpr, 0, 0, dpr, 0, 0);
   fx.W = W; fx.H = H; fx.k = Math.min(2.2, Math.max(0.6, W * H / (360 * 800)));
-  fx.horizon = fsHorizon(fsScene(F.scene), W, H);
+  fsFxHorizon(F);
   fsFxInit(F);
+}
+/* The photo covers the whole space; the canvas may be shorter (docked), from the same top. */
+function fsFxHorizon(F) {
+  const fx = F.fx; if (!fx) return;
+  const Hp = F.el.clientHeight || fx.H, h = fsHorizon(fsScene(F.scene), fx.W, Hp);
+  fx.horizon = h == null ? null : Math.min(0.95, h * Hp / fx.H);
 }
 function fsFxInit(F) {
   const fx = F.fx; if (!fx || !fx.x) return;
@@ -9640,19 +9826,24 @@ function fsCurScreen() { return (document.querySelector('.screen.on') || {}).id 
 function fsHTML() {
   return `<div class="fs-bg"></div><div class="fs-bg"></div><canvas class="fs-cv" aria-hidden="true"></canvas><div class="fs-shade"></div>
     <div class="fs-top">
+      <div class="fs-views" role="group" aria-label="Focus or Timebox">
+        <button type="button" class="fs-view" data-focusmode="space" aria-pressed="true"><span class="fs-ve" aria-hidden="true">🌌 </span>Focus space</button><button type="button" class="fs-view" data-focusmode="timebox" aria-pressed="false"><span class="fs-ve" aria-hidden="true">📦 </span>Timebox</button>
+      </div>
       <button type="button" class="fs-chip" data-fs-panel="scenes" aria-label="Change the scene"><span class="fs-scene-n"></span>${fsIc('down', 14)}</button>
       <span class="fs-spin" aria-hidden="true"></span><span class="fs-gap"></span>
       <button type="button" class="fs-ib" data-fs-mute aria-pressed="false" aria-label="Mute sounds"></button>
-      <button type="button" class="fs-ib" data-fs-close aria-label="Close the focus space">${icon('x', 20)}</button>
+      <button type="button" class="fs-ib" data-fs-full aria-pressed="false" aria-label="Full screen"></button>
     </div>
     <div class="fs-mid" role="timer" aria-live="off">
       <div class="fs-phase"></div><div class="fs-time"></div><div class="fs-prog"><i></i></div>
       <div class="fs-ctl"></div><div class="fs-meta"></div>
+      <button type="button" class="fs-simple" data-focusmode="pomo">${fsIc('timer', 15)}<span>Simple timer</span></button>
     </div>
     <div class="fs-bar">
       <button type="button" class="fs-tab" data-fs-panel="tasks" aria-expanded="false">${fsIc('tasks', 18)}<span>Tasks</span><b class="fs-tn"></b></button>
       <button type="button" class="fs-tab" data-fs-panel="sounds" aria-expanded="false">${fsIc('sliders', 18)}<span>Sounds</span></button>
       <button type="button" class="fs-tab" data-fs-panel="scenes" aria-expanded="false">${fsIc('image', 18)}<span>Scenes</span></button>
+      <button type="button" class="fs-simple fs-simple-b" data-focusmode="pomo">${fsIc('timer', 15)}<span>Simple timer</span></button>
     </div>
     <div class="fs-sheet"><div class="fs-sh-head"><b class="fs-sh-t"></b><button type="button" class="fs-ib sm" data-fs-panel="" aria-label="Close this panel">${fsIc('down', 18)}</button></div><div class="fs-sh-body"></div></div>`;
 }
@@ -9690,6 +9881,7 @@ function fsCtl(F, b) {
     pomoReset();
   }
   fsTimerPaint(F, true);
+  fsAudioSync(F);   // Start / Resume bring the sound in (this tap lets the browser play it); Pause / End let it go
 }
 function fsTasksToday() {
   const d = todayStr(), ts = DB.tasks().filter(t => (t.created || d) <= d && (!t.done || (t.doneDate && t.doneDate >= d)));
@@ -9723,13 +9915,13 @@ function fsTaskAdd(F, form) {
 }
 function fsSoundsHTML(F) {
   const c = F.cfg, sc = fsScene(F.scene);
-  return `<div class="fs-row fs-mrow"><button type="button" class="fs-ib" data-fs-mute aria-pressed="${c.muted}" aria-label="Mute sounds">${fsIc(c.muted ? 'mute' : 'vol')}</button>
+  return `<div class="fs-row fs-mrow"><button type="button" class="fs-ib" data-fs-mute aria-pressed="${!F.audible}" aria-label="Mute sounds">${fsIc(F.audible ? 'vol' : 'mute')}</button>
       <input type="range" min="0" max="100" step="1" value="${Math.round(c.master * 100)}" data-fs-master aria-label="Volume, all sounds"></div>
     ${FS_SOUNDS.map(s => { const m = F.mix[s.id]; return `<div class="fs-row fs-snd${m.on ? ' on' : ''}" data-fs-row="${s.id}">
       <button type="button" class="fs-sbtn" data-fs-snd="${s.id}" aria-pressed="${m.on}">${fsIc(s.id, 18)}<span>${s.name}</span></button>
       <input type="range" min="0" max="100" step="1" value="${Math.round(m.v * 100)}" data-fs-vol="${s.id}" aria-label="${s.name} volume"></div>`; }).join('')}
     <div class="fs-sfoot">${c.mixes[F.scene] ? `<button type="button" class="fs-link" data-fs-mixreset>Back to ${escapeHtml(sc.name)}’s own mix</button>` : `<span>${escapeHtml(sc.name)}’s own mix</span>`}
-      ${_fsAu ? '' : '<span>Sounds cannot play in this browser.</span>'}</div>`;
+      <span class="fs-shint">${fsHint(F)}</span></div>`;
 }
 function fsScenesHTML(F) {
   const ph = fsPhotoRec(F.cfg);
@@ -9754,8 +9946,19 @@ function fsPanel(F, name) {
   F.el.querySelectorAll('.fs-bar [data-fs-panel]').forEach(b => b.setAttribute('aria-expanded', String(b.dataset.fsPanel === F.panel)));
   fsPanelPaint(F);
 }
+/* The speaker shows what you hear: crossed out while muted, and also while nothing calls for
+   sound yet (no session, not switched on). Tapping it then means "play". */
 function fsMutePaint(F) {
-  F.el.querySelectorAll('[data-fs-mute]').forEach(b => { b.setAttribute('aria-pressed', String(F.cfg.muted)); b.innerHTML = fsIc(F.cfg.muted ? 'mute' : 'vol'); });
+  const off = !F.audible;
+  F.el.querySelectorAll('[data-fs-mute]').forEach(b => { b.setAttribute('aria-pressed', String(off)); b.innerHTML = fsIc(off ? 'mute' : 'vol'); });
+  const h = F.el.querySelector('.fs-shint'); if (h) h.textContent = fsHint(F);
+}
+function fsHint(F) {
+  return !fsAudioOk() ? 'Sounds cannot play in this browser.' : F.audible ? '' : F.cfg.muted ? 'Muted.' : 'Sounds play during a focus session, or tap the speaker to hear them now.';
+}
+function fsFullPaint(F) {
+  const b = F.el.querySelector('[data-fs-full]'); if (!b) return;
+  b.innerHTML = fsIc(F.full ? 'unfull' : 'full'); b.setAttribute('aria-pressed', String(F.full));   // one label, pressed or not
 }
 function fsSave(F) { return fsSaveCfg(F.cfg); }
 function fsMixSave(F) { F.cfg.mixes[F.scene] = JSON.parse(JSON.stringify(F.mix)); fsSave(F); }
@@ -9772,7 +9975,7 @@ function fsSetScene(F, id) {
 function fsShowScene(F) {
   const sc = fsScene(F.scene), ph = sc.id === 'photo' ? fsPhotoRec(F.cfg) : null;
   const url = sc.id === 'photo' ? (ph ? mediaUrl(ph, 'f') : '') : FS_DIR + sc.id + '.webp';
-  const tok = ++F.loadTok; F.el.classList.add('loading');
+  const tok = ++F.loadTok, t0 = performance.now(); F.el.classList.add('loading');
   const done = okk => {
     if (_fs !== F || F.loadTok !== tok) return;
     F.el.classList.remove('loading');
@@ -9780,8 +9983,11 @@ function fsShowScene(F) {
     const bgs = F.el.querySelectorAll('.fs-bg'); F.bgi ^= 1;
     const next = bgs[F.bgi], prev = bgs[F.bgi ^ 1];
     next.style.backgroundImage = okk ? `url("${url}")` : 'none'; next.style.backgroundPosition = sc.pos || '50% 50%';
+    // coming back to the tab, a cached scene is simply there: no fade from dark on every tab switch
+    if (F.quick && performance.now() - t0 < 250) { next.style.transition = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { next.style.transition = ''; })); }
+    F.quick = false;
     next.classList.add('on'); prev.classList.remove('on');
-    if (F.fx) F.fx.horizon = fsHorizon(sc, F.fx.W, F.fx.H);
+    fsFxHorizon(F);
     fsFxLayer(F, sc.id === 'photo' ? F.cfg.photoLayer : sc.layer);
   };
   if (!url) { done(false); return; }
@@ -9819,88 +10025,132 @@ async function fsPhotoRemove(F) {
   F.cfg.photo = '';
   if (F.scene === 'photo') fsSetScene(F, FS_DEFAULT.scene); else { fsSave(F); fsPanelPaint(F); }
 }
+/* Wake lock and the app-update hold, from what the space is doing (see the header): the screen
+   stays on in full screen or while a session runs here; an update reload also waits for sound. */
+function fsWakeWanted(F) { return _fs === F && (F.full || fsRunning()); }
+function fsHoldSync(F) {
+  if (!F || _fs !== F) return;
+  const wake = fsWakeWanted(F), busy = wake || !!F.audible;
+  if (wake) fsWake();
+  else if (F.wake) { const l = F.wake; F.wake = null; try { l.release(); } catch (e) {} }
+  if (busy !== !!F.busy) { F.busy = busy; if (busy) _mediaBusy++; else { _mediaBusy--; mediaIdleCheck(); } }
+}
 async function fsWake() {
-  const F = _fs; if (!F || F.wake || document.hidden) return;
+  const F = _fs; if (!F || F.wake || F.waking || document.hidden || !fsWakeWanted(F)) return;
   try {
     if (!navigator.wakeLock || !navigator.wakeLock.request) return;
+    F.waking = true;
     const l = await navigator.wakeLock.request('screen');
-    if (_fs !== F) { l.release(); return; }
+    if (!fsWakeWanted(F)) { l.release(); return; }   // closed, or the session ended, while it was asked for
     F.wake = l; if (l.addEventListener) l.addEventListener('release', () => { if (F.wake === l) F.wake = null; });
-  } catch (e) {}
+  } catch (e) {} finally { F.waking = false; }
 }
+/* The bottom nav's height (its top edge up from the bottom of the screen): the docked space keeps
+   its own bar above it. Measured, because each UI style places the nav differently. */
+let _fsNavRO = null;
+function fsNavMeasure() {
+  const n = document.getElementById('nav'); if (!n || document.body.classList.contains('kbd-open')) return;
+  const r = n.getBoundingClientRect(), h = r.height ? Math.max(0, Math.round((window.innerHeight || 0) - r.top)) : 0;
+  if (h > 0 && h < 200) document.documentElement.style.setProperty('--fs-nav', h + 'px');
+}
+/* Opens the space docked: the Focus tab's page (renderFocus calls it when the tab shows). */
 function fsOpen() {
   if (_fs) return;
   const cfg = fsCfg(), el = document.createElement('div');
-  el.className = 'fspace'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Focus space');
-  const F = _fs = { el, cfg, scene: cfg.scene, mix: null, panel: '', sig: '', bgi: 1, loadTok: 0, tick: 0, wake: null, fx: null, from: fsCurScreen(), reduced: liftReduced() };
+  el.className = 'fspace docked on'; el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Focus space');
+  const F = _fs = { el, cfg, scene: cfg.scene, mix: null, panel: '', sig: '', bgi: 1, loadTok: 0, tick: 0, wake: null, waking: false, fx: null,
+    from: fsCurScreen(), reduced: liftReduced(), full: false, audible: false, busy: false, quick: true };
   // the photo was removed (Delete everything, or a backup from another phone without it)
   if (F.scene === 'photo' && _mediaReady && !fsPhotoRec(cfg)) F.scene = FS_DEFAULT.scene;
   F.mix = fsMix(cfg, F.scene);
   el.innerHTML = fsHTML();
-  document.body.appendChild(el);
-  document.documentElement.classList.add('fs-on');
-  _mediaBusy++;   // an app-update reload waits until the space closes (mediaIdleCheck)
-  if (fsAudioUp()) _fsAu.gen++;   // cancels a close still fading out
-  fsMixApply();
+  fsNavMeasure();
+  if (!_fsNavRO && window.ResizeObserver) try { _fsNavRO = new ResizeObserver(() => { if (_fs) fsNavMeasure(); }); _fsNavRO.observe(document.getElementById('nav')); } catch (e) {}
+  document.body.insertBefore(el, document.getElementById('nav'));   // before the nav: it reads, and tabs, in screen order
+  document.documentElement.classList.add('fs-dock');
   fsFxStart(F);
   el.querySelector('.fs-scene-n').textContent = fsScene(F.scene).name;
-  fsMutePaint(F); fsTasksCount(F); fsTimerPaint(F, true);
+  fsFullPaint(F); fsTasksCount(F); fsTimerPaint(F, true);
+  fsAudioSync(F);   // silent unless a session runs or sound was switched on (fsWants); also the wake lock
+  fsMutePaint(F);
   F.tick = setInterval(() => {
     if (_fs !== F) return;
     if (fsCurScreen() !== F.from) { fsClose(); return; }   // something moved the app on underneath (a widget or notification tap)
-    fsTimerPaint(F);
+    fsTimerPaint(F); fsAudioSync(F);   // a session started, paused or ended from elsewhere
   }, 1000);
-  fsWake();
-  requestAnimationFrame(() => el.classList.add('on'));
   if (F.scene === 'photo' && !_mediaReady) {   // photos are still being read at start-up
     (async () => { for (let i = 0; i < 30 && !_mediaReady; i++) await new Promise(r => setTimeout(r, 100));
       if (_fs !== F) return;
       if (!fsPhotoRec(cfg)) { F.scene = FS_DEFAULT.scene; F.mix = fsMix(cfg, F.scene); fsMixApply(); el.querySelector('.fs-scene-n').textContent = fsScene(F.scene).name; }
       fsShowScene(F); })();
   } else fsShowScene(F);
-  const go = el.querySelector('[data-fsp]'); if (go) try { go.focus({ preventScroll: true }); } catch (e) {}
 }
+/* Full screen over the nav (the v283 overlay), or back to docked. */
+function fsFull(F, on) {
+  if (!F || _fs !== F || F.full === !!on) return;
+  F.full = !!on;
+  const el = F.el;
+  el.classList.toggle('docked', !F.full);
+  el.setAttribute('role', F.full ? 'dialog' : 'region');
+  if (F.full) el.setAttribute('aria-modal', 'true'); else el.removeAttribute('aria-modal');
+  document.documentElement.classList.toggle('fs-on', F.full);
+  if (!F.full) fsNavMeasure();
+  fsFullPaint(F);
+  fsHoldSync(F);
+  if (F.fx) { fsFxSize(F); fsFxRun(F); }   // docked, the canvas stops at the nav
+  const b = el.querySelector(F.full ? '[data-fsp]' : '[data-fs-full]'); if (b) try { b.focus({ preventScroll: true }); } catch (e) {}
+}
+/* Puts the space away: leaving the Focus tab, or picking Timebox / Simple timer. */
 function fsClose() {
   const F = _fs; if (!F) return;
   _fs = null;
   clearInterval(F.tick);
-  if (F.fx) { cancelAnimationFrame(F.fx.raf); F.fx.raf = 0; F.fx.ps = []; F.fx.spr = {}; }
+  if (F.fx) { cancelAnimationFrame(F.fx.raf); F.fx.raf = 0; F.fx.ps = []; F.fx.spr = {}; try { F.fx.cv.width = F.fx.cv.height = 0; } catch (e) {} }   // the canvas's pixels go now, not when it is collected
   if (F.wake) { try { F.wake.release(); } catch (e) {} F.wake = null; }
-  fsAudioDown();
-  _mediaBusy--; mediaIdleCheck();
-  document.documentElement.classList.remove('fs-on');
-  F.el.classList.remove('on');
-  setTimeout(() => F.el.remove(), 320);
-  const b = document.querySelector('[data-fs-open]'); if (b) try { b.focus({ preventScroll: true }); } catch (e) {}
+  F.audible = false; fsAudioDown();
+  if (F.busy) { F.busy = false; _mediaBusy--; mediaIdleCheck(); }
+  document.documentElement.classList.remove('fs-on', 'fs-dock');
+  F.el.remove();   // at once: the next tab (or view) is already drawn underneath
 }
-/* Android Back / browser Back: an open panel first, then the space. */
-function fsBack() { if (!_fs) return false; if (_fs.panel) fsPanel(_fs, ''); else fsClose(); return true; }
+/* Android Back / browser Back / Escape. Full screen: an open panel first, then back to docked.
+   Docked (`dock`, asked later in handleBack, after the app's own sheets and dialogs that sit
+   above it): an open panel; otherwise false, and Back is the tab's, like any other tab's. */
+function fsBack(dock) {
+  const F = _fs; if (!F || (dock ? F.full : !F.full)) return false;
+  if (F.panel) { fsPanel(F, ''); return true; }
+  if (F.full) { fsFull(F, false); return true; }
+  return false;
+}
 
 document.addEventListener('click', (ev) => {
   const t = ev.target; if (!t || !t.closest) return;
-  if (!_fs) { if (t.closest('[data-fs-open]')) fsOpen(); return; }
-  const F = _fs; if (!F.el.contains(t)) return;
+  const F = _fs; if (!F || !F.el.contains(t)) return;
+  if (F.audible) fsResume();   // a context made outside a tap (the tick) waits for one
   let b;
-  if (t.closest('[data-fs-close]')) { fsClose(); return; }
+  if (t.closest('[data-fs-full]')) { fsFull(F, !F.full); return; }
   if ((b = t.closest('[data-fsp]'))) { fsCtl(F, b); return; }
   if ((b = t.closest('[data-fs-panel]'))) { const n = b.dataset.fsPanel; fsPanel(F, n === F.panel ? '' : n); return; }
   if ((b = t.closest('[data-fs-task]'))) { fsTaskToggle(F, b.dataset.fsTask); return; }
   if ((b = t.closest('[data-fs-snd]'))) {
     const id = b.dataset.fsSnd, m = F.mix[id]; if (!m) return;
     m.on = !m.on; if (m.on && m.v < 0.05) m.v = 0.5;
-    if (m.on && F.cfg.muted) { F.cfg.muted = false; fsMutePaint(F); }   // switching a sound on means: let me hear it
-    fsAudioUp(); fsVoice(id, m); fsMasterApply(); fsMixSave(F);
+    if (m.on) { _fsArmed = true; F.cfg.muted = false; }   // switching a sound on means: let me hear it
+    fsMixSave(F); fsAudioSync(F);
+    if (F.audible) { fsVoice(id, m); fsMasterApply(); }
     const row = b.closest('.fs-snd'); if (row) row.classList.toggle('on', m.on); b.setAttribute('aria-pressed', String(m.on));
     const r = F.el.querySelector(`[data-fs-vol="${id}"]`); if (r) r.value = String(Math.round(m.v * 100));
     const ft = F.el.querySelector('.fs-sfoot'); if (ft && F.panel === 'sounds') fsPanelPaint(F);
     return;
   }
-  if (t.closest('[data-fs-mute]')) { F.cfg.muted = !F.cfg.muted; fsAudioUp(); fsMasterApply(); fsSave(F); fsMutePaint(F); return; }
-  if (t.closest('[data-fs-mixreset]')) { delete F.cfg.mixes[F.scene]; F.mix = fsMix(F.cfg, F.scene); fsSave(F); fsAudioUp(); fsMixApply(); fsPanelPaint(F); return; }
+  if (t.closest('[data-fs-mute]')) {   // the speaker: off if you hear something, else on (and unmuted)
+    if (F.audible) { F.cfg.muted = true; _fsArmed = false; } else { F.cfg.muted = false; _fsArmed = true; }
+    fsSave(F); fsAudioSync(F); fsMasterApply(); fsMutePaint(F); return;
+  }
+  if (t.closest('[data-fs-mixreset]')) { delete F.cfg.mixes[F.scene]; F.mix = fsMix(F.cfg, F.scene); fsSave(F); fsMixApply(); fsPanelPaint(F); return; }
   if ((b = t.closest('[data-fs-scene]'))) {
     const id = b.dataset.fsScene;
     if (id === 'photo' && !fsPhotoRec(F.cfg)) { fsPhotoPick(); return; }
-    if (id !== F.scene) { fsAudioUp(); fsSetScene(F, id); }
+    if (id !== F.scene) fsSetScene(F, id);   // its own sounds, if sound is on
     return;
   }
   if ((b = t.closest('[data-fs-layer]'))) { F.cfg.photoLayer = b.dataset.fsLayer; fsSave(F); if (F.scene === 'photo') fsFxLayer(F, F.cfg.photoLayer); fsPanelPaint(F); return; }
@@ -9915,16 +10165,16 @@ document.addEventListener('input', (ev) => {
   if (vol) {   // live while dragging; saved on release (change)
     const id = vol.dataset.fsVol, m = F.mix[id]; if (!m) return;
     m.v = (+vol.value || 0) / 100; m.on = m.v > 0;
-    if (m.on && F.cfg.muted) { F.cfg.muted = false; fsMutePaint(F); fsMasterApply(); }
-    fsAudioUp(); fsVoice(id, m);
+    if (m.on) { _fsArmed = true; F.cfg.muted = false; }
+    fsAudioSync(F); if (F.audible) fsVoice(id, m);
     const row = vol.closest('.fs-snd'); if (row) row.classList.toggle('on', m.on);
     const sb = F.el.querySelector(`[data-fs-snd="${id}"]`); if (sb) sb.setAttribute('aria-pressed', String(m.on));
     return;
   }
   if (t.closest('[data-fs-master]')) {
     F.cfg.master = (+t.value || 0) / 100;
-    if (F.cfg.master > 0 && F.cfg.muted) { F.cfg.muted = false; fsMutePaint(F); }
-    fsAudioUp(); fsMasterApply();
+    if (F.cfg.master > 0) { _fsArmed = true; F.cfg.muted = false; }
+    fsAudioSync(F); fsMasterApply();
   }
 });
 document.addEventListener('change', (ev) => {
@@ -9936,15 +10186,16 @@ document.addEventListener('submit', (ev) => {
   const f = ev.target && ev.target.closest && ev.target.closest('[data-fs-tadd]'); if (!f || !_fs) return;
   ev.preventDefault(); fsTaskAdd(_fs, f);
 });
-document.addEventListener('keydown', (ev) => { if (_fs && ev.key === 'Escape' && !ev.isComposing && !lockIsOpen()) { ev.preventDefault(); fsBack(); } });
+document.addEventListener('keydown', (ev) => { if (_fs && ev.key === 'Escape' && !ev.isComposing && !lockIsOpen() && (fsBack() || fsBack(true))) ev.preventDefault(); });
 document.addEventListener('visibilitychange', () => {
   const F = _fs; if (!F) return;
   if (document.hidden) { if (F.fx) { cancelAnimationFrame(F.fx.raf); F.fx.raf = 0; } return; }   // the wake lock is let go by the browser
-  fsWake(); fsFxRun(F); fsTimerPaint(F); fsResume();   // the sounds were left alone; if Android paused them, they come back
+  fsFxRun(F); fsTimerPaint(F); fsAudioSync(F);   // wake lock again if still wanted
+  if (F.audible) fsResume();   // the sounds were left alone; if Android paused them, they come back
 });
 window.addEventListener('resize', () => {
   if (!_fs) return;
-  clearTimeout(_fsRz); _fsRz = setTimeout(() => { const F = _fs; if (F) { fsFxSize(F); fsFxRun(F); } }, 150);
+  clearTimeout(_fsRz); _fsRz = setTimeout(() => { const F = _fs; if (F) { fsNavMeasure(); fsFxSize(F); fsFxRun(F); } }, 150);
 });
 
 /* ============================================================
@@ -13775,6 +14026,7 @@ const BACKUP_EXCLUDED = [
   'logsecMigrated', 'moodInputMigrated', 'navmig255',   // one-shot migration markers
   'fbDraft',                           // an unsent feedback message on this install
   'lock', 'lockFail',                  // v273: this phone's PIN lock and its wrong-try count; a restore must not lock anyone out
+  'lockbio',                           // build 124: fingerprint unlock; fingerprints are per phone, and turning it on needs a touch there
 ];
 /* Sections of the backup FILE that are not localStorage keys, so the BACKUP_KEYS loop cannot
    carry them; each has its own export and restore code. `_media` is the photos and voice notes
@@ -22642,7 +22894,7 @@ function handleBack() {
   for (const id of ['tip-ask', 'rate-ask']) {   // the tip and review sheets
     const x = document.getElementById(id); if (x && x.classList.contains('on')) { x.classList.remove('on'); return; }
   }
-  if (fsBack()) return;   // the Focus space: an open panel first, then the space
+  if (fsBack()) return;   // the Focus space in full screen: an open panel first, then back to docked
   const tr = document.getElementById('tour'); if (tr) { endTour(); return; }
   const wn = document.getElementById('wn-pop'); if (wn) { localStorage.setItem('dp.whatsnew', WHATS_NEW.v); wn.remove(); return; }
   const drawer = document.getElementById('drawer');
@@ -22655,7 +22907,8 @@ function handleBack() {
   const ms = document.getElementById('milestone'); if (ms && ms.classList.contains('on')) { ms.classList.remove('on'); return; }
   if (document.body.classList.contains('reporting')) { document.body.classList.remove('reporting'); return; }
   const onboard = document.getElementById('onboard'); if (onboard && onboard.classList.contains('on')) return;
-  const cur = ((document.querySelector('.screen.on') || {}).id || 's-today').replace('s-', '');
+  if (fsBack(true)) return;   // the docked Focus space: an open panel closes; else Back is the tab's
+  const cur =((document.querySelector('.screen.on') || {}).id || 's-today').replace('s-', '');
   // 2) step back within a screen's sub-view first (mirror the on-screen "← back" buttons)
   if (cur === 'write' && curDoc) { docDiscardIfEmpty(curDoc); curDoc = null; renderWrite(); return; }
   if (cur === 'memories' && _memImport && !_memImport.running) { _memImport = null; renderMemories(); return; }
@@ -22901,6 +23154,7 @@ function show(name) {
   if (leaving) { const was = (document.querySelector('.screen.on') || {}).id;
     try { if (was === 's-memories' && curMem) docDiscardIfEmpty(curMem); if (was === 's-write' && curDoc) docDiscardIfEmpty(curDoc); } catch (e) {} }
   if (leaving) { voiceSaveIfRecording(); voiceHalt(); recPlayHalt(); }   // a long recording itself keeps going
+  if (name !== 'focus') try { fsClose(); } catch (e) {}   // the Focus space is the Focus tab's page: away go its canvas, sounds and wake lock
   mediaViewClose();
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('on'));
   const sec = document.getElementById('s-' + name);

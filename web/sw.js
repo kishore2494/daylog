@@ -2,10 +2,11 @@
    Strategy: NETWORK-FIRST for the app's own files (so you ALWAYS get the latest
    when online), with cache fallback so it still works fully offline, and a time limit
    (NET_WAIT_MS) so a silent network never leaves a white screen. */
-const CACHE = 'daily-pulse-v286';
+const CACHE = 'daily-pulse-v287';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js',
   './workout-anims.js', './workout-plan.js',
+  './body3d.js',   // the 3D figure of the Gym muscle map: app.js loads it on first use, offline too
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './fonts/twemoji.woff2',
   './fonts/self/dm-sans.woff2', './fonts/self/sora.woff2',

@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v318';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v319';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -582,7 +582,9 @@ const DB = {
   // Returns false when the write failed (quota). Callers that tell the user "Saved" have to
   // know — a full phone used to show "Saved 🎉" over a write that never landed.
   saveEntries(e) { const ok = safeSet('dp.entries', JSON.stringify(e)); pushState(); return ok; },
-  entry(date) { return this.entries()[date] || null; },
+  /* Speed (28 Dec 2026): one day, copied out of the shared parse, instead of parsing every day
+     (20 parses of three years at each start). Still a fresh object the caller may change. */
+  entry(date) { const v = this.entriesRO()[date]; return v ? JSON.parse(JSON.stringify(v)) : null; },
   putEntry(date, data) { const e = this.entries(); entryFieldStamp(e[date], data); e[date] = data; return this.saveEntries(e); },
 
   tasks() { return safeParse(localStorage.getItem('dp.tasks'), []); },
@@ -1636,11 +1638,13 @@ function syncOn() { return !!DB.settings().syncUrl || !!(window.Drive && Drive.o
 const PULL_FIRST = 'dp.pullFirst';
 function pullFirstSet(url) { if (url) { joinStampHere(); safeSet(PULL_FIRST, url); } else localStorage.removeItem(PULL_FIRST); }
 /* Everything that syncs, as one object: what goes to the Sheet's _State tab and into this device's file in Drive. */
+/* The sample preview stays on the device that made it: elsewhere nothing marks it as a preview, and "Clear sample" there cannot remove it. */
+const noSample = o => { const out = {}; Object.keys(o).forEach(d => { if (!(o[d] && o[d].sample)) out[d] = o[d]; }); return out; };
 function syncState(touched) {
   return { type: 'state', touched,
-    entries: DB.entries(), tasks: DB.tasks(), notes: DB.notes(), plans: DB.plans(), projects: DB.projects(),
+    entries: noSample(DB.entries()), tasks: DB.tasks(), notes: DB.notes(), plans: DB.plans(), projects: DB.projects(),
     reminders: DB.reminders(), gym: DB.gym(), exercises: DB.exercises(),
-    timelog: DB.timelog(), timeacts: DB.timeacts(), events: DB.events(),
+    timelog: DB.timelog().filter(s => !(s && s.sample)), timeacts: DB.timeacts(), events: DB.events(),
     docs: DB.docs(), habitcfg: habitCfg(), actcfg: actCfg(), deepcfg: deepCfg(), gymcfg: gymCfg(),
     corecfg: coreCfg(), daycfg: gymDays(), gymgroups: gymGroups(), navcfg: navCfg(),
     pomo: DB.pomo(), timebox: DB.timebox(), goals: DBgoals(), chapters: chList(),
@@ -2036,7 +2040,8 @@ function applyRemoteState(remote) {
       // or backup) is dropped, and the clean copy pushed back. A null over a day held here threw and
       // failed every pull; a string was spread into the day as "0", "1", …; junk keys broke Stats.
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !r || typeof r !== 'object' || Array.isArray(r)) { remoteBehind = true; return; }
-      if (!l) { local[d] = r; changed = true; return; }
+      if (r.sample) return;   // a preview sent by an older Daylog: never taken in, nor mixed into a real day here (that day would be marked as a preview too)
+      if (!l || l.sample) { local[d] = r; changed = true; return; }   // a real day takes the place of the preview
       const rNewer = (r.updatedAt || '') >= (l.updatedAt || '');
       const older = rNewer ? l : r, newer = rNewer ? r : l;
       const merged = Object.assign({}, older, newer);          // newer wins shared keys; older fills any gaps
@@ -2050,7 +2055,7 @@ function applyRemoteState(remote) {
       if (ms !== JSON.stringify(l)) { local[d] = merged; changed = true; }
       if (ms !== JSON.stringify(r) && canonJSON(merged) !== canonJSON(r)) remoteBehind = true;
     });
-    if (Object.keys(local).some(d => !(d in remote.entries))) remoteBehind = true;
+    if (Object.keys(local).some(d => !(d in remote.entries) && !(local[d] && local[d].sample))) remoteBehind = true;
     safeSet('dp.entries', JSON.stringify(local));
   }
   // Gym: per date, per exercise, newest change first (see gymMerge).
@@ -2079,6 +2084,7 @@ function applyRemoteState(remote) {
     remote.timelog.forEach(r => {
       if (!r || !r.id) return;
       remoteIds.add(r.id);
+      if (r.sample && !byId[r.id]) return;   // a preview block sent by an older Daylog
       const l = byId[r.id];
       if (!l || (r.upd || 0) > (l.upd || 0)) { byId[r.id] = r; changed = true; }
     });
@@ -2105,7 +2111,7 @@ function applyRemoteState(remote) {
       changed = true;
     }
     const rById = {}; remote.timelog.forEach(r => { if (r && r.id) rById[r.id] = r; });
-    if (merged.some(s => !rById[s.id] || (rById[s.id].upd || 0) !== (s.upd || 0)) ||
+    if (merged.some(s => !s.sample && (!rById[s.id] || (rById[s.id].upd || 0) !== (s.upd || 0))) ||
         Object.keys(dels).some(id => dels[id] !== +(rdels || {})[id])) remoteBehind = true;
     safeSet('dp.timelog', JSON.stringify(merged));
     tlDays = timelogChangedDays(tlBefore, merged);
@@ -2400,9 +2406,13 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w61',
+  v: 'w62',
   items: [
+    '💪 <b>Rest days keep your gym streak</b> — one rest day between two workouts no longer sets it back to zero. It now counts your workouts, so training every other day builds a streak too.',
+    '🧠 <b>Brain games keep your score</b> — leave a game in the middle, or close the app, and the score you had stays.',
     '👁️ <b>Easier to read and use</b> — stronger colours on chips and small text, nothing cut off when your phone uses large text, and screen readers and keyboards can now reach the habit ticks, the mood squares and every pop-up.',
+    '⚡ <b>Opens faster</b> — with a lot of entries the Log shows sooner, and Stats and History open faster.',
+    '☁️ <b>Safer Google Drive</b> — if you sign in again and pick another Google account by mistake, nothing is synced there. And the sample preview in Stats now stays on this device.',
     '🟩 <b>Your year, one square a day</b> — Year in pixels now stands near the top of Stats, from your very first square. It was hidden under More stats.',
     '📅 <b>A fairer weekly review</b> — each habit is now counted against its own plan: a three-days-a-week habit done three times reads 3/3, not 3/7. The review also opens with the focus you wrote last week.',
     '🟩 <b>Your year as a picture</b> — Year in pixels and the streak pop-up now have a <b>Share</b> button: twelve small calendars in your mood colours, nothing you wrote on it. The month film ends with the Daylog logo.',
@@ -2672,7 +2682,7 @@ function rediscoverDay(skip) {
 function throwbackHTML() {
   if (logDate !== todayStr()) return '';                       // only on today
   if (logSecHidden('onthisday')) return '';
-  const e = DB.entries();
+  const e = DB.entriesRO();   // read only (speed, 28 Dec 2026)
   const marks = [
     { d: addDays(logDate, -7),   label: 'A week ago' },
     { d: addDays(logDate, -30),  label: 'A month ago' },
@@ -4155,8 +4165,8 @@ function celebSpend() {
 let _awTimer = null, _awDate = null;
 // Backgrounding or closing the app must not eat a pending scan — Android can kill the
 // WebView at any point after onPause, and a dropped timer would lose the award silently.
-document.addEventListener('visibilitychange', () => { if (document.hidden) { try { flushAutosave(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} } });
-window.addEventListener('pagehide', () => { try { flushAutosave(); } catch (e) {} try { flushGymSave(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { try { flushAutosave(); } catch (e) {} try { brainKeep(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} } });
+window.addEventListener('pagehide', () => { try { flushAutosave(); } catch (e) {} try { flushGymSave(); } catch (e) {} try { brainKeep(); } catch (e) {} try { awardsFlush(); } catch (e) {} try { flushPush(); } catch (e) {} });
 function checkNewAwardsSoon(savedDate) {
   _awDate = savedDate || _awDate;
   if (_awTimer) clearTimeout(_awTimer);
@@ -4887,11 +4897,13 @@ function exName(id) {
   return id;
 }
 
+/* Workouts in a row. One rest day between two workouts is part of training and keeps the streak; two rest
+   days in a row end it. A rest day is not counted, and today is open until it is over. */
 function gymStreak() {
-  const g = DB.gym(); let n = 0; let cur = todayStr();
+  const g = DB.gym(); let n = 0, rest = 0, cur = todayStr();
   const has = d => g[d] && g[d].done && Object.values(g[d].done).some(Boolean);
   if (!has(cur)) cur = addDays(cur, -1);
-  while (has(cur)) { n++; cur = addDays(cur, -1); }
+  while (rest < 2) { if (has(cur)) { n++; rest = 0; } else rest++; cur = addDays(cur, -1); }
   return n;
 }
 function openGym() {
@@ -4990,7 +5002,7 @@ function gyHeroHTML(days, up, picked, day, st, m) {
   const face = f => `<button class="seg-btn${_bmFace === f ? ' on' : ''}" data-bm-view="${f}" aria-pressed="${_bmFace === f}">${f === 'front' ? 'Front' : 'Back'}</button>`;
   const names = st.all.map(k => m.muscles[k].name).join(', ');
   return `<div class="card bm-card gy-hero" id="bm-card">
-    <div class="gy-top"><span class="gy-label">${label}${streak ? ` <span class="gy-streak">· 🔥 ${streak}-day streak</span>` : ''}</span>
+    <div class="gy-top"><span class="gy-label">${label}${streak ? ` <span class="gy-streak">· 🔥 ${streak}-workout streak</span>` : ''}</span>
       <label class="gy-date">${isToday ? 'Today' : escapeHtml(prettyDate(gymDate))} ▾<input type="date" id="gym-date" value="${gymDate}" max="${todayStr()}" aria-label="Workout date"></label></div>
     <div class="gy-title">${dn(day)}</div>
     <div class="gy-sub">+ ${ab.emoji} ${escapeHtml(ab.name)} · 🏃 Cardio · ${plural(ex.length, 'exercise')}</div>
@@ -5076,7 +5088,7 @@ function gymDayHTML() {
       <div class="gy-now-t">
         <div class="big">${done}/${ex.length}</div>
         <div class="gy-now-n">${escapeHtml(day.name)} · ${escapeHtml(main.name)}</div>
-        <div class="hint">🔥 ${gymStreak()} day streak · ${prettyDate(gymDate)}</div>
+        <div class="hint">🔥 ${gymStreak()}-workout streak · ${prettyDate(gymDate)}</div>
         ${chips ? `<div class="gy-chips">${chips}</div>` : ''}
         ${line ? `<div class="gy-now-l${!done && st.rec.length ? ' gy-wait' : ''}">${escapeHtml(line)}</div>` : ''}
       </div>
@@ -7857,6 +7869,23 @@ function renderDash() {
   // so changing the Range (which re-renders) does not snap "More stats" shut under the reader.
   const more = document.getElementById('dash-more');
   if (more) more.addEventListener('toggle', () => { dashMore = more.open; const b = document.getElementById('dash-more-body'); if (more.open && b && !b.innerHTML && _dashMoreBody) b.innerHTML = _dashMoreBody(); });
+  const el = document.getElementById('s-dash'), sig = dashTab === 'overview' ? dashSig() : null;
+  el._sig = sig; el._sigAt = Date.now();
+  if (sig) setTimeout(() => { if (el._sig === sig) el._sig = null; }, 60000);   // it holds a copy of every stored value: not longer than it is of use
+}
+/* Speed (28 Dec 2026): everything the Overview is drawn from, so show() can skip the rebuild a frame
+   after switching to a page built from exactly the same (1.9 s of a slow phone with three years).
+   Only the Overview, and only for a minute: that is Stats opened right after the app. The Time tab
+   counts a running timer up to now, Lens and Phone wait for things that live in memory only. */
+function dashSig() {
+  const a = [todayStr(), new Date().getHours(), dashRange, dashTab, dashMore, _media.size, labsNew()];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== 'dp.scrSeen') a.push(k, localStorage.getItem(k)); }   // scrSeen: show() writes it; only "Have you tried…" reads it
+  return a;
+}
+function dashSigSame() {
+  const el = document.getElementById('s-dash'), s = el._sig;
+  if (!s || dashTab !== 'overview' || Math.abs(Date.now() - el._sigAt) > 60000) return false;
+  const now = dashSig(); return now.length === s.length && now.every((v, i) => v === s[i]);
 }
 
 /* ============================================================
@@ -8008,7 +8037,7 @@ function historyPhotosHTML() {
 function renderHistory() {
   if (histDay) { renderHistoryDay(histDay); return; }
   document.getElementById('screen-title').textContent = 'History';
-  const e = DB.entries();
+  const e = DB.entriesRO();   // read only (speed, 28 Dec 2026)
   const dates = histDays(e).reverse();
   const tabs = mediaSupported() ? `<div class="seg-row hist-tabs">
     <button class="seg-btn ${histTab === 'days' ? 'on' : ''}" data-hist-tab="days">Days</button>
@@ -8033,7 +8062,12 @@ function renderHistory() {
       <span class="hist-go" aria-hidden="true">›</span>
     </div>`;
   }).join('');
-  document.getElementById('s-history').innerHTML = tabs + sampleBannerHTML('these days') + `<div class="card">${items}</div>`;
+  /* Speed (28 Dec 2026): show() rebuilds History a frame after switching to the page the logo
+     screen built. With three years that threw away 1,100 identical rows and laid them out again
+     (~4 s on a slow phone). The same text over the same rows is left alone. */
+  const s = document.getElementById('s-history'), html = tabs + sampleBannerHTML('these days') + `<div class="card">${items}</div>`;
+  if (s._hHtml === html && s._hCard && s._hCard.isConnected && s.lastElementChild === s._hCard) return;
+  s.innerHTML = html; s._hHtml = html; s._hCard = s.lastElementChild;
 }
 document.addEventListener('click', (ev) => {
   const ht = ev.target.closest && ev.target.closest('[data-hist-tab]');
@@ -17283,9 +17317,9 @@ const BRAIN_COLS = [['Red', '#ef4444'], ['Blue', '#3b82f6'], ['Green', '#22c55e'
 var BRAIN_MATH_S = 60, BRAIN_CLASH_S = 45;
 let _br = null, _brTick = null;
 function brainStore() { const v = safeParse(localStorage.getItem('dp.brain'), {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
-function brainSave(g, score) {
+function brainSave(g, score, again) {   // again: this game was already counted once today, only its score can still rise
   const s = brainStore(), d = todayStr(), day = s[d] = s[d] || {};
-  day[g] = Math.max(+day[g] || 0, score); day.n = (+day.n || 0) + 1;
+  day[g] = Math.max(+day[g] || 0, score); if (!again || !day.n) day.n = (+day.n || 0) + 1;
   const keys = Object.keys(s).sort(); while (keys.length > 800) delete s[keys.shift()];
   safeSet('dp.brain', JSON.stringify(s)); try { pushState(); } catch (e) {}
 }
@@ -17365,7 +17399,11 @@ function brainArm() {
   }, 100);
 }
 function brainStop() { if (_brTick) { clearInterval(_brTick); _brTick = null; } }
-function brainEnd() { brainStop(); if (!_br) return; _br.phase = 'done'; brainSave(_br.g, _br.score); buzz(20); renderBrain(); }
+/* A game left in the middle keeps the score it had: Stop, another screen, or the app closed or put away. It
+   counts as one game, also when you come back and finish it. */
+function brainKeep() { const b = _br; if (b && b.phase === 'play' && b.score > (b.kept || 0)) { brainSave(b.g, b.score, b.kept > 0); b.kept = b.score; } }
+function brainLeave() { brainStop(); brainKeep(); _br = null; }
+function brainEnd() { brainStop(); if (!_br) return; _br.phase = 'done'; brainSave(_br.g, _br.score, _br.kept > 0); buzz(20); renderBrain(); }
 function brainFlash(cls) { _br.msg = cls; const el = document.querySelector('.brain-in'); if (el) { el.classList.remove('good', 'bad'); el.classList.add(cls); } }
 function brainKey(k) {
   const b = _br; if (!b || b.phase !== 'play') return;
@@ -17393,7 +17431,7 @@ document.addEventListener('click', (ev) => {
   const t = ev.target.closest && ev.target.closest('[data-brain-go], [data-brain-back], [data-brain-quit], [data-brk], [data-brain-yn]');
   if (!t || !t.closest('#s-brain')) return;
   if (t.dataset.brainGo) { brainStart(t.dataset.brainGo); return; }
-  if (t.hasAttribute('data-brain-back') || t.hasAttribute('data-brain-quit')) { brainStop(); if (_br && _br.phase === 'play' && _br.score > 0) brainSave(_br.g, _br.score); _br = null; renderBrain(); window.scrollTo(0, 0); return; }
+  if (t.hasAttribute('data-brain-back') || t.hasAttribute('data-brain-quit')) { brainLeave(); renderBrain(); window.scrollTo(0, 0); return; }
   if (t.dataset.brk) { brainKey(t.dataset.brk); return; }
   if (t.dataset.brainYn && _br && _br.g === 'clash' && _br.phase === 'play') {
     const right = (t.dataset.brainYn === '1') === _br.item.match;
@@ -28175,8 +28213,8 @@ function show(name) {
   if (name !== 'today' && name !== 'history') _dayFrom = null;
   if (name !== 'memories') _memFromDay = null;      // "back to the day" only from the memory it opened
   if (name !== 'recordings') _recFor = null;          // "save it on that day" only from the Log that opened Recordings
-  if (name !== 'letters' && (_lt || _ltDelArm)) letterLeave();
-  if (name !== 'brain' && _br) { brainStop(); _br = null; }   // a game in progress ends when you leave   // a draft is saved, an empty one dropped
+  if (name !== 'letters' && (_lt || _ltDelArm)) letterLeave();   // a draft is saved, an empty one dropped
+  if (name !== 'brain' && _br) brainLeave();   // a game in progress ends when you leave, its score stays
   const leaving = (document.querySelector('.screen.on') || {}).id !== 's-' + name;
   if (leaving) { const was = (document.querySelector('.screen.on') || {}).id;
     try { if (was === 's-memories' && curMem) docDiscardIfEmpty(curMem); if (was === 's-write' && curDoc) docDiscardIfEmpty(curDoc); } catch (e) {} }
@@ -28192,8 +28230,8 @@ function show(name) {
   // Staggered entrance, only when a screen actually opens (not on re-renders inside it).
   const entering = !!sec && (leaving || !show._once);
   if (entering) show._once = true;
-  const finish = () => {
-    (RENDER[name] || (()=>{}))();
+  const finish = (same) => {
+    if (!same) (RENDER[name] || (()=>{}))();
     try { homeGreetSync(name); } catch (e) {}
     if (entering && !(name === 'today' && dialOn())) screenRise(sec);
     if (sec) decorateHeaders(sec);   // swap leading header/menu emoji → clean icons app-wide
@@ -28205,7 +28243,7 @@ function show(name) {
   const defer = entering && sec && sec.childElementCount && (name === 'dash' || name === 'history') && !/jsdom/i.test(navigator.userAgent || '');
   if (defer) {
     const tok = show._tok = (show._tok || 0) + 1;
-    requestAnimationFrame(() => setTimeout(() => { if (show._tok === tok && sec.classList.contains('on')) finish(); }, 0));
+    requestAnimationFrame(() => setTimeout(() => { if (show._tok === tok && sec.classList.contains('on')) finish(name === 'dash' && dashSigSame()); }, 0));
   } else finish();
   renderNav();   // recompute bottom-bar highlight (More lights up for overflow screens)
   try { nowPillRefresh(); } catch (e) {}
@@ -28740,6 +28778,10 @@ cleanNotifiedFlags();
 try { pomoMinFreeze(); } catch (_) {}   // the length that focus sessions with none are counted at, fixed once
 applyTheme();
 renderNav();
+/* Speed (28 Dec 2026): the Log hero needs the top bar's height. Read later, it forced a layout of
+   the whole freshly built Log (~1 s of the start on a slow phone); read here the screens are still
+   empty. The ResizeObserver in lhTopbarH corrects it if the bar changes height. */
+try { lhTopbarH(); } catch (e) {}
 document.getElementById('nav').classList.add('ready');   // reveal the bar now that the correct tabs are rendered (no flash)
 // Hairline under the header only once content is actually scrolling beneath it.
 const _topbar = document.querySelector('.topbar');

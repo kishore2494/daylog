@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v316';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v317';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -2400,8 +2400,9 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w59',
+  v: 'w60',
   items: [
+    '📅 <b>A fairer weekly review</b> — each habit is now counted against its own plan: a three-days-a-week habit done three times reads 3/3, not 3/7. The review also opens with the focus you wrote last week.',
     '🟩 <b>Your year as a picture</b> — Year in pixels and the streak pop-up now have a <b>Share</b> button: twelve small calendars in your mood colours, nothing you wrote on it. The month film ends with the Daylog logo.',
     '📱 <b>Friends with an iPhone</b> — Daylog now shows them the exact taps to put it on their Home Screen: kishore2494.github.io/daily-pulse/iphone.html',
     '💭 <b>Thoughts that come back</b> — tap one in Stats ▸ Lens to see what was around it: apps, habits, people, the weekday. Mark it <b>Not me</b> if it does not fit, and write what helped: Daylog shows you your own words the next time it comes up.',
@@ -3563,6 +3564,13 @@ function logRollover() {
   if (sc && sc.classList.contains('on')) openToday(); else _logTodayAt = null;
 }
 setInterval(logRollover, 60000);
+/* The "Focus for next week" written in the week before the one `day` is in (the latest, if more
+   than one day has one), or ''. The weekly review shows it again so the week can be held to it. */
+function lastWeekFocus(day) {
+  const e = DB.entriesRO(), ws = weekStart(day);
+  for (let i = 1; i <= 7; i++) { const en = e[addDays(ws, -i)], f = en && typeof en.weekFocus === 'string' ? en.weekFocus.trim() : ''; if (f) return f; }
+  return '';
+}
 function renderToday() {
   // The recording bar belongs to the day it started on; switching day would hide its Save
   // button while the mic kept running.
@@ -3663,6 +3671,7 @@ function renderToday() {
     deep: () => `<h2 style="margin:22px 4px 10px;font-size:13px;color:var(--text-dim);font-weight:600;letter-spacing:.3px;text-transform:uppercase">Deep log <span class="hint" style="text-transform:none">optional · the polymath metrics</span></h2>
       ${renderDeepSections()}`,
     weekly: () => (isWeekEnd(logDate) ? `<div class="card"><h2>📅 ${weekFirst() ? 'Sunday' : 'Saturday'} weekly review</h2>
+      ${(() => { const f = lastWeekFocus(logDate); return f ? `<p class="hint" style="margin:0 0 10px">Last week’s focus: ${escapeHtml(f)}</p>` : ''; })()}
       <div class="field"><label>Wins this week</label><textarea data-txt="weekWins" placeholder="Write a line or two…">${escapeHtml(draft.weekWins||'')}</textarea></div>
       <div class="field"><label>Focus for next week</label><textarea data-txt="weekFocus" placeholder="Write a line or two…">${escapeHtml(draft.weekFocus||'')}</textarea></div></div>` : ''),
   };
@@ -6441,7 +6450,7 @@ function computePatterns() {
       nextDay.push({ h, lift: avg(after) - avg(other), n, conf });
     } });
   nextDay.sort((a, b) => Math.abs(b.lift) - Math.abs(a.lift));
-  /* One habit must not show up as both "→ mood +1.8 tomorrow" and "drags your mood by 2.0":
+  /* One habit must not show up as both "1.8 higher the day after" and "drags your mood by 2.0":
      when the same-day and next-day effects disagree, neither line is shown for it. */
   const liftsOk = lifts.filter(x => nvBeatsNoise(x.lift, x.se));   // honest patterns for everyone (2026-12-08): bigger than its noise
   const L0 = liftsOk.length && Math.abs(liftsOk[0].lift) >= 0.5 ? liftsOk[0] : null;
@@ -6450,12 +6459,12 @@ function computePatterns() {
   if (N0 && !mixed) {
     const N = N0;
     out.push({ ico: 'trending', w: 5,
-      head: `${escapeHtml(N.h.label)} today → mood ${N.lift > 0 ? '+' : '−'}${Math.abs(N.lift).toFixed(1)} tomorrow`,
-      sub: `The day <i>after</i> ${escapeHtml(N.h.label)}, your mood averages <b>${N.lift > 0 ? '+' : '−'}${Math.abs(N.lift).toFixed(1)}</b> vs other days (${N.n} days · ${N.conf.toLowerCase()} confidence). Next-day effects can't be explained by mood causing the habit.` });
+      head: `Your mood runs ${Math.abs(N.lift).toFixed(1)} ${N.lift > 0 ? 'higher' : 'lower'} the day after ${escapeHtml(N.h.label)}`,
+      sub: `The day <i>after</i> ${escapeHtml(N.h.label)}, your mood averages <b>${N.lift > 0 ? '+' : '−'}${Math.abs(N.lift).toFixed(1)}</b> vs other days (${N.n} days · ${N.conf.toLowerCase()} confidence). It comes before the mood, so it is a better hint than the same day, but still not proof.` });
   }
   if (L0 && !mixed) { const L = L0;
-    out.push({ ico: 'flame', w: 5, head: L.lift > 0 ? `${escapeHtml(L.h.label)} lifts your mood by ${Math.abs(L.lift).toFixed(1)}` : `Your mood runs ${Math.abs(L.lift).toFixed(1)} lower on ${escapeHtml(L.h.label)} days`,
-      sub: `Across ${L.n} days, your mood runs <b>${L.lift > 0 ? '+' : '−'}${Math.abs(L.lift).toFixed(1)}</b> on ${escapeHtml(L.h.label)} days. ${L.lift > 0 ? 'Protect this habit.' : 'That can mean the habit lands on harder days, not that it causes them.'}` }); }
+    out.push({ ico: 'flame', w: 5, head: `Your mood runs ${Math.abs(L.lift).toFixed(1)} ${L.lift > 0 ? 'higher' : 'lower'} on ${escapeHtml(L.h.label)} days`,   // what the days show, never what causes it (28 Dec 2026)
+      sub: `Across ${L.n} days, your mood runs <b>${L.lift > 0 ? '+' : '−'}${Math.abs(L.lift).toFixed(1)}</b> on ${escapeHtml(L.h.label)} days. ${L.lift > 0 ? 'Worth protecting, even if it may also be that good days make it easier.' : 'That can mean the habit lands on harder days, not that it causes them.'}` }); }
 
   // 3 — mood momentum (least-squares trend over the last 14 logged days)
   /* Per real DAY, not per entry: the last 14 logged days of someone who logs twice a week span
@@ -6523,7 +6532,7 @@ function computePatterns() {
         const diff = avg(act) - avg(quiet);
         if (Math.abs(diff) >= 12) {
           out.push({ ico: 'moon', w: 6,
-            head: `Active days buy you ${Math.abs(Math.round(diff))} min ${diff > 0 ? 'more' : 'less'} sleep`,
+            head: `${Math.abs(Math.round(diff))} min ${diff > 0 ? 'more' : 'less'} sleep after active days`,
             sub: `After your more active days (over ${Math.round(stepMed).toLocaleString()} steps) you sleep <b>${fmtMin(Math.round(avg(act)))}</b>, versus <b>${fmtMin(Math.round(avg(quiet)))}</b> after quieter days (${act.length}+${quiet.length} nights).` });
         }
       }
@@ -6546,7 +6555,7 @@ function computePatterns() {
         const diff = avg(light) - avg(heavy);
         if (diff >= 12) {
           out.push({ ico: 'phone', w: 6,
-            head: `Heavy screen days cost you ${Math.round(diff)} min of sleep`,
+            head: `${Math.round(diff)} min less sleep after heavy screen days`,
             sub: `After a heavier-screen day (over <b>${fmtMin(Math.round(med))}</b>) you sleep <b>${fmtMin(Math.round(avg(heavy)))}</b>, against <b>${fmtMin(Math.round(avg(light)))}</b> after lighter ones (${heavy.length}+${light.length} nights).` });
         }
       }
@@ -6587,7 +6596,7 @@ function computePatterns() {
                    : (after.length + other.length >= 14 ? 'medium' : 'low');
         if (Math.abs(diff) >= 0.4 && conf !== 'low') {
           out.push({ ico: 'trending', w: 6,
-            head: `Walking today → mood ${diff > 0 ? '+' : '−'}${Math.abs(diff).toFixed(1)} tomorrow`,
+            head: `Your mood runs ${Math.abs(diff).toFixed(1)} ${diff > 0 ? 'higher' : 'lower'} the day after more walking`,
             sub: `The day after your more active days (over ${Math.round(stepMed).toLocaleString()} steps) your mood averages <b>${diff > 0 ? '+' : '−'}${Math.abs(diff).toFixed(1)}</b> versus other days (${after.length + other.length} days · ${conf} confidence).` });
         }
       }
@@ -6617,7 +6626,7 @@ function computePatterns() {
     if (lo.length >= 5 && hi.length >= 5) { const dlt = avg(lo.map(p => p[1])) - avg(hi.map(p => p[1]));
       const sd = dpStd(lo.concat(hi).map(p => p[1])) || 1, n = scrPairs.length;
       const conf = (n >= 30 && dlt / sd >= 0.5) ? 'high' : (dlt / sd >= 0.3 ? 'medium' : 'low');
-      if (dlt >= 0.7 && conf !== 'low') out.push({ ico: 'phone', w: 4, head: `Heavy screen days cost you −${dlt.toFixed(1)} mood`,
+      if (dlt >= 0.7 && conf !== 'low') out.push({ ico: 'phone', w: 4, head: `Your mood runs ${dlt.toFixed(1)} lower on heavy screen days`,
         sub: `Your heaviest screen days (~${fmtMin(Math.round(dpMedian(hi.map(p => p[0]))))}) average mood <b>${avg(hi.map(p => p[1])).toFixed(1)}</b> vs <b>${avg(lo.map(p => p[1])).toFixed(1)}</b> on the lightest (${n} days · ${conf} confidence).` }); } }
 
   // 7 — your logging blind spot (weekday you most often miss, last 28 days)
@@ -6725,7 +6734,7 @@ function polymath(e, day) {
   const learning = mean([hb('reading'), hb('english'), hb('consumed'), hb('projectAI'), hb('projectSpace'), s10(e.retention), topicsN, tgt(e.codeLines, 100)]);
   let discipline = null;
   if (e.habits && HABITS.length) {
-    const counted = HABITS.filter(h => hVal(e, h.key, day) !== H_SKIP);   // a skipped habit (or a rest day) is neither
+    const counted = HABITS.filter(h => !(day && h.added && day < h.added) && hVal(e, h.key, day) !== H_SKIP);   // a skipped habit (or a rest day) is neither; nor a habit not yet added on that day
     if (counted.length) discipline = cl(counted.filter(h => hVal(e, h.key, day) === H_DONE).length / counted.length * 100);
   }
 
@@ -6753,15 +6762,23 @@ function coachReview() {
   if (best) lines.push({ t: `Best day: <b>${prettyDate(best.d)}</b> (${best.s}/100)`, k: 'ok' });
   const sl = avgOf(thisW, 'sleepHours');
   if (sl != null) lines.push({ t: `😴 Sleep averaged <b>${sl.toFixed(1)}h</b>${sl < 7 ? ' — aim for 7h+' : ' — solid'}`, k: sl < 7 ? 'warn' : 'ok' });
-  const wo = thisW.filter(d => e[d] && e[d].workoutsDone > 0).length;
+  const woDay = d => !!e[d] && (e[d].workoutsDone > 0 || hVal(e[d], 'workout') === H_DONE);   // the Gym log or the Workout habit, as Month in review counts
+  const wo = thisW.filter(woDay).length;
   lines.push({ t: `💪 Worked out <b>${wo}/7</b> days`, k: wo >= 3 ? 'ok' : 'warn' });
+  /* Each habit against its own plan: done out of the days it was planned for (rest days, tapped
+     skips, days not logged, days before it was added and today while still open are left out). */
   let strong = null, weak = null;
-  HABITS.forEach(h => { const c = thisW.filter(d => hVal(e[d], h.key) === H_DONE).length;
-    if (!strong || c > strong.c) strong = { h, c }; if (!weak || c < weak.c) weak = { h, c }; });
-  if (strong && strong.c > 0) lines.push({ t: `Most consistent: <b>${strong.h.emoji} ${escapeHtml(strong.h.label)}</b> (${strong.c}/7)`, k: 'ok' });
-  if (weak && weak.c < logged) lines.push({ t: `Needs love: <b>${weak.h.emoji} ${escapeHtml(weak.h.label)}</b> (${weak.c}/7)`, k: 'warn' });
-  const mWo = avgOf(thisW.filter(d => e[d] && e[d].workoutsDone > 0), 'mood');
-  const mNo = avgOf(thisW.filter(d => e[d] && !(e[d].workoutsDone > 0)), 'mood');
+  HABITS.forEach(h => {
+    let c = 0, p = 0;
+    thisW.forEach(d => { if (h.added && d < h.added) return; const v = hVal(e[d], h.key, d, e);
+      if (v === H_DONE) { c++; p++; } else if (v === H_MISS && d !== todayStr() && entryHasContent(e[d])) p++; });
+    if (!p) return;
+    const r = (c + 1) / (p + 2);   // the share, held back while there are few days: 1 of 1 is less sure than 6 of 7
+    if (!strong || r > strong.r) strong = { h, c, p, r }; if (c < p && (!weak || r < weak.r)) weak = { h, c, p, r }; });
+  if (strong && strong.c > 0) lines.push({ t: `Most consistent: <b>${strong.h.emoji} ${escapeHtml(strong.h.label)}</b> (${strong.c}/${strong.p})`, k: 'ok' });
+  if (weak && weak.h !== strong.h) lines.push({ t: `Needs love: <b>${weak.h.emoji} ${escapeHtml(weak.h.label)}</b> (${weak.c}/${weak.p})`, k: 'warn' });
+  const mWo = avgOf(thisW.filter(woDay), 'mood');
+  const mNo = avgOf(thisW.filter(d => e[d] && !woDay(d)), 'mood');
   if (mWo != null && mNo != null && mWo - mNo >= 0.5) lines.push({ t: `💡 Your mood is <b>+${(mWo - mNo).toFixed(1)}</b> higher on workout days — keep moving.`, k: 'tip' });
   return lines;
 }
@@ -6955,7 +6972,7 @@ function entriesFromCSV(text, opts) {
   // 11 May in the US: a first part above 12 anywhere means day/month, a second part above 12 means
   // month/day. With neither, day/month (as before) and the preview says so, with a switch.
   let order = opts.order || 'dmy', dateAsk = false;
-  if (!daylio && !opts.order) {
+  if (!opts.order) {   // a Daylio file a spreadsheet saved again can carry 3/9/2026 too
     const o = csvDateOrder(rows.slice(1).map(r => r[col.date]));
     order = o.order; dateAsk = o.ask;
   }
@@ -6986,9 +7003,9 @@ function entriesFromCSV(text, opts) {
     CSVI_TEXT.forEach(f => {
       if (col[f] == null) return;
       const t = csviNote(r[col[f]], daylio);
+      if (f === 'journal') { const tt = titleI >= 0 ? csviNote(r[titleI], daylio) : ''; if (t || tt) a.notes.push(tt && t ? tt + '\n' + t : tt || t); return; }   // a title with no note is kept too
       if (!t) return;
-      if (f === 'journal') { const tt = titleI >= 0 ? csviNote(r[titleI], daylio) : ''; a.notes.push(tt ? tt + '\n' + t : t); }
-      else a[f] = a[f] ? a[f] + '\n' + t : t;
+      a[f] = a[f] ? a[f] + '\n' + t : t;
     });
     if (col.journal == null && titleI >= 0) { const tt = csviNote(r[titleI], daylio); if (tt) a.notes.push(tt); }
     Object.keys(habitCols).forEach(i => { if (csviYes(r[i])) a.habits[habitCols[i]] = true; });
@@ -7023,7 +7040,7 @@ function entriesFromCSV(text, opts) {
   if (!Object.keys(days).length) return { error: future && !Object.keys(acc).length ? 'Every date in the file is after today, and Daylog only logs days that have happened'
     : bad && !Object.keys(acc).length ? 'No row had a date Daylog could read' : 'The file has dates but nothing Daylog can use next to them' };
   return { kind: daylio ? 'daylio' : 'table', days, rows: rows.length - 1, bad, future, moodsUnknown: [...moodsUnknown], matched, unmatched: [...unmatched], cols, labels,
-    canSpread, fiveScale, dateOrder: order, dateAsk: dateAsk || !!opts.order && !daylio };
+    canSpread, fiveScale, dateOrder: order, dateAsk: dateAsk || !!opts.order };
 }
 /* What importing would do to the days already here: new days, days that gain something, days that
    gain nothing (everything in the file is already filled in). */
@@ -7471,7 +7488,7 @@ function renderDash() {
   const deepInsightsCard = corrRows.length ? `<div class="card">
       <h2>🔗 Connected insights <span class="hint">all time · what rises and falls together</span></h2>
       ${corrRows.join('')}
-    </div>` : (allDates.length < 5 ? '<div class="card"><h2>🔗 Connected insights</h2><div class="hint">Log ~5 days and this unlocks: how sleep drives your mood, workout effects, and what your screen time costs you.</div></div>' : '');
+    </div>` : (allDates.length < 5 ? '<div class="card"><h2>🔗 Connected insights</h2><div class="hint">Log ~5 days and this unlocks: how your mood moves with your sleep, your workouts and your screen time.</div></div>' : '');
 
   const woSeries = days.map(d => ({ x: d, y: e[d] && e[d].workoutsDone!=null && e[d].workoutsDone!=='' ? +e[d].workoutsDone : null }));
 
@@ -7561,7 +7578,7 @@ function renderDash() {
         ${patterns.map(p => `<div class="pat-row"><span class="pat-ico">${icon(p.ico, 18)}</span><div class="pat-txt"><div class="pat-head">${p.head}</div>${p.sub ? `<div class="pat-sub">${p.sub}</div>` : ''}</div></div>`).join('')}
       </div>`
     : `<div class="card" id="patterns-card"><h2 class="h2-icon">${hicon('lightbulb')}<span>Your patterns</span></h2>
-        <div class="hint">${labsNew() ? nvPatternsEmpty() : 'Log about a week of days and your personal patterns appear here — your sleep sweet spot, which habits actually lift your mood, your peak focus hours. Computed on your phone, never uploaded.'}</div></div>`;   // NEW VERSION: honest after a week
+        <div class="hint">${labsNew() ? nvPatternsEmpty() : 'Log about a week of days and your personal patterns appear here — your sleep sweet spot, which habits go with your better days, your peak focus hours. Computed on your phone, never uploaded.'}</div></div>`;   // NEW VERSION: honest after a week
 
   const overviewHTML = `
     ${(() => {
@@ -15429,8 +15446,8 @@ function syncReminders() {
 }
 // Download an .ics so the phone calendar alarms even when the app is closed.
 // RFC5545-valid: includes DTSTAMP + DURATION (Google/Apple reject events without them).
-function exportReminderCalendar() {
-  const rs = DB.reminders().filter(r => r.enabled && r.time);
+function exportReminderCalendar(list) {
+  const rs = list || DB.reminders().filter(r => r.enabled && r.time);
   if (!rs.length) { toast('Add a reminder first', true); return; }
   const pad = n => String(n).padStart(2, '0');
   const now = new Date();
@@ -15453,6 +15470,12 @@ function exportReminderCalendar() {
       'END:VEVENT\r\n';
   });
   ics += 'END:VCALENDAR\r\n';
+  /* On an iPhone a downloaded .ics opens Apple's own "Add To Calendar" sheet, with the time, "Repeats daily" and the alert filled in
+     (seen in Apple's simulator, iOS 26). The share sheet, which saveFile would open, has no calendar in it. */
+  if (APPLE) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' })); a.download = 'daylog-reminders.ics';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return;
+  }
   saveFile('daylog-reminders.ics', ics, 'text/calendar;charset=utf-8');
 }
 
@@ -16005,7 +16028,7 @@ function deepInsights(hs, apps, ents, today) {
   const late = Object.keys(apps).filter(d => d < today).map(d => [d, deepLateMin(apps, d)]).filter(p => p[1] != null);
   const lateSplit = (fn) => deepSplit(late.map(([d, x]) => [x, fn(addDays(d, 1))]).filter(p => p[1] != null), 15);
   const sl = lateSplit(d => num(hs[d], 'sleepMin'));
-  if (sl && sl.ok && sl.diff <= -15) out.push({ ico: '🌙', tag: 'phone', w: 8, head: `Late-night phone costs you ${fmtMin(Math.round(-sl.diff))} of sleep`,
+  if (sl && sl.ok && sl.diff <= -15) out.push({ ico: '🌙', tag: 'phone', w: 8, head: `${fmtMin(Math.round(-sl.diff))} less sleep after late-night phone use`,
     sub: `On nights you used your phone more than 15 minutes after 11 pm you slept <b>${fmtMin(Math.round(sl.hi))}</b>, against <b>${fmtMin(Math.round(sl.lo))}</b> on the other nights (${sl.nHi}+${sl.nLo} nights).` });
   const rh = lateSplit(d => num(hs[d], 'rhr'));
   if (rh && rh.ok && rh.diff >= 1.5) out.push({ ico: '🫀', tag: 'phone', w: 6, head: `Your heart rests ${rh.diff.toFixed(1)} bpm higher after late phone nights`,
@@ -25632,9 +25655,15 @@ function mnImportHTML() {
 }
 
 /* ---- CSV: a real parser, because bank statements contain commas inside quotes ---- */
+/* Which sign stands between the columns. Spreadsheets in countries that write 7,5 save with ";", some programs with a tab.
+   Only when the first two lines both have it and the first has no comma outside quotes; else it is a comma, as before. */
+function csvSep(s) {
+  const L = s.split('\n').filter(x => x.trim()).slice(0, 2).map(x => x.replace(/"(?:[^"]|"")*"/g, ''));
+  return L.length < 2 || L[0].includes(',') ? ',' : [';', '\t'].find(c => L.every(x => x.includes(c))) || ',';
+}
 function csvParse(text) {
   const rows = []; let row = [], cell = '', q = false, fresh = true;
-  const s = String(text).replace(/\r\n?/g, '\n');
+  const s = String(text).replace(/\r\n?/g, '\n'), sep = csvSep(s);
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (q) {
@@ -25642,7 +25671,7 @@ function csvParse(text) {
       else cell += c;
     } else if (c === '"' && fresh) { q = true; fresh = false; }   // only a cell's FIRST character opens quotes (audit 4):
     // a lone " mid-cell (`my 5" screen`) used to open a quoted cell that swallowed the rest of the file
-    else if (c === ',') { row.push(cell); cell = ''; fresh = true; }
+    else if (c === sep) { row.push(cell); cell = ''; fresh = true; }
     else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; fresh = true; }
     else { cell += c; fresh = false; }
   }
@@ -28351,7 +28380,7 @@ const OB_LAST = 1;   // index of the last onboarding step (two steps: 0 and 1)
 /* The first tap of a new person is the app itself (28 Dec 2026): one mood, one square of the year. Before this the first screen
    was a flame, a slogan and a warning, and the first log ended with "10%". The mood is only kept in memory until the last step
    is done: an entry saved here would make the next open skip onboarding for good (needsOnboard). */
-let obMood = 0;
+let obMood = 0, obDay = '';   // obDay: the day the mood was tapped, so a setup finished after midnight keeps it on that day
 const OB_MOODS = [[1, 'Rough'], [3, 'Low'], [5, 'Okay'], [7, 'Good'], [9, 'Great']];   // the values the widget's faces save
 function obYearSVG() {
   const now = new Date(), y = now.getFullYear(), tm = now.getMonth(), td = now.getDate(), s = 9, g = 11; let out = '';
@@ -28371,8 +28400,8 @@ function renderOnboard() {
     <img class="ob-icon" src="icons/icon-192.png" alt="" width="72" height="72">
     <h1>First, add Daylog to your Home Screen</h1>
     <p class="ob-lead">Free, no App Store, no account. Then write there, not here: Safari and the Home Screen app keep separate diaries.</p>
-    <div class="card ob-guide">${AddHome.guideHTML(AddHome.now())}</div>
     ${['app', 'out'].includes(AddHome.planId(AddHome.now())) ? '' : '<button class="btn btn-primary" data-ah-point>Show me where to tap</button>'}
+    <div class="card ob-guide">${AddHome.guideHTML(AddHome.now())}</div>
     <button class="ob-restore-link" data-ob-next>Just look around here first →</button>
     <p class="ob-note ob-note-tight">Fine for a look. Safari may erase what you write here after 7 days without a visit.</p>`;
   else if (obStep === 0) body = `
@@ -28415,7 +28444,7 @@ function renderOnboard() {
      this app cannot compute. */
   if (obStep === 1 && !obRestore) body = `
     <h1>Make it yours</h1>
-    <p class="ob-lead">${APPLE ? 'One quick choice, already set. Change it any time.' : 'Two quick choices, both already set. Change either any time.'}</p>
+    <p class="ob-lead">${APPLE ? 'Your checklist is set, a reminder is one tap away. Change both any time.' : 'Two quick choices, both already set. Change either any time.'}</p>
     <div class="ob-sec">Your daily checklist <span>tap to drop any</span></div>
     <div class="habits ob-grid">${habitCfg().map(h => `
       <div class="habit ${obHideH.has(h.key) ? '' : 'on'}" data-ob-habit="${h.key}">
@@ -28423,7 +28452,10 @@ function renderOnboard() {
       </div>`).join('')}</div>
     <p class="ob-note ob-note-tight">Add your own on the Log, or later in <b>Settings ▸ Customize</b>.</p>
     ${APPLE ? `<div class="ob-sec">A daily reminder <span>your iPhone can do it</span></div>
-    <div class="card ob-siri">Say to Siri: <b>“Remind me every day at 9 pm to open Daylog.”</b><span>An iPhone lets only App Store apps ring by themselves. You can also add it to your calendar in <b>Settings ▸ Reminders</b>.</span></div>` : `<div class="ob-sec">A daily reminder <span>one a day, at a time you pick</span></div>
+    <div class="card ob-siri">
+      <div class="field"><label for="ob-cal-time">Every day at</label><input type="time" id="ob-cal-time" value="21:00"></div>
+      <button type="button" class="btn btn-ghost" data-ob-cal>📅 Add to my calendar</button>
+      <span>An iPhone lets only App Store apps ring by themselves, so your calendar rings for Daylog. Or say to Siri: <b>“Remind me every day at 9 pm to open Daylog.”</b></span></div>` : `<div class="ob-sec">A daily reminder <span>one a day, at a time you pick</span></div>
     <div class="card ob-rem">
       <label class="ev-alarm-row" style="margin:0 0 10px"><input type="checkbox" id="ob-rem-on" checked> Remind me to log my day</label>
       <div class="field"><label for="ob-rem-time">At</label><input type="time" id="ob-rem-time" value="21:00"></div>
@@ -28437,19 +28469,23 @@ function renderOnboard() {
 document.addEventListener('click', (ev) => {
   const el = document.getElementById('onboard');
   if (!el || !el.classList.contains('on')) return;
+  if (ev.target.closest('[data-ob-cal]')) {
+    const t = (document.getElementById('ob-cal-time') || {}).value; exportReminderCalendar([{ id: 'daily', label: 'Log my day in Daylog', time: /^\d\d:\d\d$/.test(t || '') ? t : '21:00' }]); return;
+  }
   const hb = ev.target.closest('[data-ob-habit]');
   if (hb) {
     /* Re-render keeps the reminder fields as the person left them: they sit on the same step. */
     const remOn = document.getElementById('ob-rem-on'), remT = document.getElementById('ob-rem-time');
-    const keep = remOn ? { on: remOn.checked, t: remT && remT.value } : null;
+    const keep = remOn ? { on: remOn.checked, t: remT && remT.value } : null, calT = (document.getElementById('ob-cal-time') || {}).value;
     const k = hb.dataset.obHabit; obHideH.has(k) ? obHideH.delete(k) : obHideH.add(k); renderOnboard();
     if (keep) { const a = document.getElementById('ob-rem-on'), b = document.getElementById('ob-rem-time'); if (a) a.checked = keep.on; if (b && keep.t) b.value = keep.t; }
+    const c = document.getElementById('ob-cal-time'); if (c && calT) c.value = calT;
     return;
   }
   /* The add-your-own rows (habits, activities) left onboarding on 2026-11-21: the Log's checklist has
      its own add row and ideas, and Settings ▸ Customize covers both. */
   const om = ev.target.closest('[data-ob-mood]');
-  if (om) { obMood = +om.dataset.obMood; buzz(12); renderOnboard(); const f = el.querySelector('.ob-mood.on'); if (f) f.focus({ preventScroll: true }); return; }
+  if (om) { obMood = +om.dataset.obMood; obDay = todayStr(); buzz(12); renderOnboard(); const f = el.querySelector('.ob-mood.on'); if (f) f.focus({ preventScroll: true }); return; }
   if (ev.target.closest('[data-ob-restore]')) { obRestore = true; obMood = 0; renderOnboard(); return; }   // the old phone's today wins
   if (ev.target.closest('[data-ob-restore-back]')) { obRestore = false; renderOnboard(); return; }
   if (ev.target.id === 'ob-restore-file-btn') { const f = document.getElementById('ob-restore-file'); if (f) f.click(); return; }
@@ -28488,7 +28524,7 @@ document.addEventListener('click', (ev) => {
       if (!nativeShell() && 'Notification' in window && Notification.permission === 'default') { try { Notification.requestPermission(); } catch (_) {} }
     }
     if (obMood) {   // the square tapped on the first screen becomes today's log
-      const d = todayStr(), cur = DB.entry(d), nd = cur ? JSON.parse(JSON.stringify(cur)) : { habits: {} };
+      const d = obDay || todayStr(), cur = DB.entry(d), nd = cur ? JSON.parse(JSON.stringify(cur)) : { habits: {} };
       if (nd.mood == null || nd.mood === '') { nd.mood = obMood; saveDraftNow(d, nd); }
       obMood = 0;
     }
@@ -28514,7 +28550,7 @@ document.addEventListener('click', (ev) => {
 const TOUR = [
   { s: 'today', t: '.mm-card', alt: '.mm-cell', h: 'Start here: how is today?', b: 'Tap your mood and energy, then tick what you did. It saves as you go — that is a day logged.' },
   { s: 'time', t: '.act-chip', h: 'The one-tap time tracker ⭐', b: 'Tap an activity to start its timer, tap another to switch — your day becomes a 24-hour timeline. Tracked Sleep and Work fill in your Log.' },
-  { s: 'dash', t: '#patterns-card', h: 'Your patterns', b: 'After about a week of logs, Daylog shows what it finds in them: your sleep sweet spot, which habit lifts your mood, your peak focus hours. Worked out on this phone.' },
+  { s: 'dash', t: '#patterns-card', h: 'Your patterns', b: 'After about a week of logs, Daylog shows what it finds in them: your sleep sweet spot, which habits go with your better days, your peak focus hours. Worked out on this phone.' },
   { s: '__menu', t: '#drawer-more-toggle', alt: '.drawer-row', h: 'Everything else lives in Menu', b: 'History, Search, Memories and more under “More features”. Settings is here too: eight looks to pick from, reminders, backups and Customize.' },
 ];
 let tourIdx = -1;

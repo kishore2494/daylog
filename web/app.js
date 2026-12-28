@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v317';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v318';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -2376,8 +2376,8 @@ function txtField(f) {
 }
 function checksField(f) {
   const sel = draft[f.key] || {};
-  const chips = f.options.map(o => `<div class="habit ${sel[o]?'on':''}" data-check="${f.key}" data-opt="${escapeHtml(o)}">
-    <span class="check">✓</span><span>${escapeHtml(o)}</span></div>`).join('');
+  const chips = f.options.map(o => `<div class="habit ${sel[o]?'on':''}" data-check="${f.key}" data-opt="${escapeHtml(o)}" role="checkbox" tabindex="0" aria-checked="${!!sel[o]}">
+    <span class="check" aria-hidden="true">✓</span><span>${escapeHtml(o)}</span></div>`).join('');
   return `<div class="field"><label>${escapeHtml(f.label)}</label><div class="habits">${chips}</div></div>`;
 }
 
@@ -2400,8 +2400,10 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w60',
+  v: 'w61',
   items: [
+    '👁️ <b>Easier to read and use</b> — stronger colours on chips and small text, nothing cut off when your phone uses large text, and screen readers and keyboards can now reach the habit ticks, the mood squares and every pop-up.',
+    '🟩 <b>Your year, one square a day</b> — Year in pixels now stands near the top of Stats, from your very first square. It was hidden under More stats.',
     '📅 <b>A fairer weekly review</b> — each habit is now counted against its own plan: a three-days-a-week habit done three times reads 3/3, not 3/7. The review also opens with the focus you wrote last week.',
     '🟩 <b>Your year as a picture</b> — Year in pixels and the streak pop-up now have a <b>Share</b> button: twelve small calendars in your mood colours, nothing you wrote on it. The month film ends with the Daylog logo.',
     '📱 <b>Friends with an iPhone</b> — Daylog now shows them the exact taps to put it on their Home Screen: kishore2494.github.io/daily-pulse/iphone.html',
@@ -2774,9 +2776,9 @@ function moodMeterHTML() {
   const m = draft.mood, en = draft.energy;
   const cells = MM_ROWS.map(ry => MM_COLS.map(cx => {
     const q = MM_QUAD[mmQuad(cx, ry)];
-    const on = m === cx && en === ry;
-    return `<button type="button" class="mm-cell${on ? ' on' : ''}" data-mm="${cx},${ry}"
-      style="background:${q.c}${on ? '' : '4d'}" aria-label="mood ${cx}, energy ${ry}"></button>`;
+    const on = m === cx && en === ry, tab = on || (!MM_COLS.includes(m) || !MM_ROWS.includes(en)) && cx === 5 && ry === 5;   // one Tab stop; the arrows move inside
+    return `<button type="button" class="mm-cell${on ? ' on' : ''}" data-mm="${cx},${ry}"${tab ? '' : ' tabindex="-1"'}
+      style="background:${q.c}${on ? '' : '4d'}" aria-label="${q.label}: mood ${cx}, energy ${ry}" aria-pressed="${on}"></button>`;
   }).join('')).join('');
   let words = '', head = 'Tap the square that fits how you feel';
   if (m != null && en != null) {
@@ -2787,7 +2789,7 @@ function moodMeterHTML() {
     head = `<b class="mmq-${key}">${q.label}</b> · mood ${m}, energy ${en}`;
     const jl = (draft.journal || '').toLowerCase();
     words = `<div class="mm-words">${q.words.map(w => { const sel = hasTag(jl, '#' + w.toLowerCase());
-      return `<button type="button" class="mm-word ${sel ? 'on' : ''}" data-mmword="${w}"
+      return `<button type="button" class="mm-word ${sel ? 'on' : ''}" data-mmword="${w}" aria-pressed="${sel}"
         style="${sel ? `background:${q.c};border-color:${q.c};color:#fff` : `border-color:${q.c}66`}">${w}</button>`; }).join('')}</div>
       <div class="hint mm-hint">Tap a word to tag today's entry — tap again to remove</div>`;
   } else if (m != null && m !== '') {
@@ -2799,7 +2801,7 @@ function moodMeterHTML() {
       <span class="hint" style="margin-left:auto"><a href="#" id="mm-hide">hide</a></span></h2>
     <div class="mm-wrap">
       <div class="mm-yaxis"><span>high<br>energy</span><span>low<br>energy</span></div>
-      <div class="mm-grid">${cells}</div>
+      <div class="mm-grid" role="group" aria-label="Mood and energy">${cells}</div>
     </div>
     <div class="mm-xaxis"><span>unpleasant</span><span>pleasant</span></div>
     <div class="mm-head">${head}</div>
@@ -2818,9 +2820,10 @@ document.addEventListener('click', (ev) => {
     // keep the 1-10 rows in sync without a full re-render losing scroll position
     document.querySelectorAll('[data-scale="mood"]').forEach(b => b.classList.toggle('on', +b.dataset.val === mv));
     document.querySelectorAll('[data-scale="energy"]').forEach(b => b.classList.toggle('on', +b.dataset.val === evv));
-    const card = cell.closest('.mm-card');
+    const card = cell.closest('.mm-card'), had = document.activeElement === cell;
     if (card) { const tmp = document.createElement('div'); tmp.innerHTML = moodMeterHTML();
       if (tmp.firstElementChild) card.replaceWith(tmp.firstElementChild); }
+    if (had) { const n = document.querySelector(`.mm-card [data-mm="${mv},${evv}"]`); if (n) n.focus({ preventScroll: true }); }   // a keyboard stays on its square
     return;
   }
   const wd = ev.target.closest && ev.target.closest('[data-mmword]');
@@ -2845,9 +2848,18 @@ document.addEventListener('click', (ev) => {
     if (card) { const tmp = document.createElement('div'); tmp.innerHTML = moodMeterHTML();
       const nc = tmp.firstElementChild;
       if (nc) { nc.classList.add('mm-still'); card.replaceWith(nc);    // only the tapped word animates
-        const w = nc.querySelector(`[data-mmword="${wd.dataset.mmword}"]`); if (w) w.classList.add('pop'); } }
+        const w = nc.querySelector(`[data-mmword="${wd.dataset.mmword}"]`); if (w) { w.classList.add('pop'); if (document.activeElement === document.body) w.focus({ preventScroll: true }); } } }
     return;
   }
+});
+
+/* The mood grid with the keyboard: one Tab stop, the arrows move between the 25 squares, Enter or Space picks one. */
+document.addEventListener('keydown', (ev) => {
+  const c = ev.target && ev.target.closest && ev.target.closest('.mm-grid [data-mm]'); if (!c) return;
+  const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -5, ArrowDown: 5 }[ev.key]; if (!d) return;
+  const l = [...c.parentElement.querySelectorAll('[data-mm]')], i = l.indexOf(c), j = i + d;
+  if (j < 0 || j >= l.length || (Math.abs(d) === 1 && Math.floor(j / 5) !== Math.floor(i / 5))) return;
+  ev.preventDefault(); c.setAttribute('tabindex', '-1'); l[j].removeAttribute('tabindex'); l[j].focus();
 });
 
 /* ---------- Log screen sections: order + visibility ----------
@@ -3105,6 +3117,14 @@ function ypYears() {
   ys.add(new Date().getFullYear());
   return [...ys].sort((a, b) => a - b);
 }
+/* The year shown when none is picked: the running one, but last year's picture stays until the new one has something to show
+   (last year needs 10 moods to count as a picture). Stats asks for one mood, so the first square of January shows at once;
+   a share card asks for 10, nobody shares an almost empty year. › always goes to the new year. */
+function ypDefault(min = 1) {
+  const y = +todayStr().slice(0, 4), e = DB.entriesRO(), n = { [y]: 0, [y - 1]: 0 };
+  for (const d in e) { const k = +d.slice(0, 4), en = e[d]; if (k in n && en && en.mood != null && en.mood !== '') n[k]++; }
+  return n[y] < min && n[y - 1] >= 10 ? y - 1 : y;
+}
 function ypNavHTML(y) {
   const ys = ypYears(), i = ys.indexOf(y), prev = i > 0 ? ys[i - 1] : null, next = i >= 0 && i < ys.length - 1 ? ys[i + 1] : null;
   if (ys.length < 2) return '';
@@ -3113,9 +3133,9 @@ function ypNavHTML(y) {
 function yearPixelsHTML(year) {
   const e = DB.entriesRO();
   if (!year && ypYear && !ypYears().includes(ypYear)) ypYear = null;   // audit 4: its moods went (a restore, a wipe): back to this year, not a card with both arrows off
-  const y = year || ypYear || new Date().getFullYear();
+  const y = year || ypYear || ypDefault();
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  let logged = 0, sum = 0, rows = '';
+  let logged = 0, sum = 0, rows = ''; const now = todayStr();
   // 31 columns (days) x 12 rows (months) — reads like a calendar and stays compact.
   // The other way round (12 x 31) is 700px tall on a phone, which swamps the screen.
   for (let mon = 0; mon < 12; mon++) {
@@ -3128,17 +3148,19 @@ function yearPixelsHTML(year) {
       const m = en && en.mood != null && en.mood !== '' ? +en.mood : null;
       if (m != null) { logged++; sum += m; }
       const col = moodColor(m);
-      cells += `<i class="yp${m != null ? ' yp-on' : ''}" data-yp="${ds}"
+      cells += `<i class="yp${m != null ? ' yp-on' : ''}${ds === now ? ' yp-now' : ''}" data-yp="${ds}"
         style="${col ? `background:${col}` : ''}" title="${ds}${m != null ? ' · mood ' + m : ''}"></i>`;
     }
     rows += `<div class="yp-row"><span class="yp-mon">${MON[mon]}</span><div class="yp-days">${cells}</div></div>`;
   }
   const avgM = logged ? (sum / logged).toFixed(1) : '–';
-  // a mostly-empty mosaic is a bad first impression; wait until it has something to show
+  // One square a day is what the store page and the first minute promise, so the picture is there from the first square
+  // (until 28 Dec 2026 it said "Log 9 more days"). No average and no Share button before 10 days.
   if (logged < 10) {
     return `<div class="card yp-card">
       <h2 class="h2-icon">${hicon('calendar')}<span>${y} in pixels</span>${ypNavHTML(y)}</h2>
-      <div class="hint">Log ${10 - logged} more day${10 - logged === 1 ? '' : 's'} and your whole year appears here as one picture — every day a colour, from your mood.</div>
+      <div class="hint yp-sub">${logged ? `${logged} square${logged === 1 ? '' : 's'} so far. One a day, in the colour of your mood.` : 'Give today a mood on the Log, and its square gets a colour.'}</div>
+      <div class="yp-grid">${rows}</div>
     </div>`;
   }
   return `<div class="card yp-card">
@@ -3434,9 +3456,9 @@ function habitChipHTML(h) {
   if (sc && sc.rest) badge = '<span class="hrest">rest</span>';
   const tip = sk ? 'Skipped — your streak is safe. Tap to clear' : sc && sc.rest ? 'Rest day for this habit. Tap to tick it anyway'
     : sc && sc.week ? `${sc.n} of ${sc.week} this week. Tap to tick` : 'Tap to tick, tap again to untick';
-  return `<div class="habit ${on?'on':''}${sk?' skip':''}${sc && sc.rest ? ' rest' : ''}${hnoteGet(draft, h.key) ? ' has-note' : ''}" data-habit="${h.key}" style="${style}" title="${tip} · hold for a note">
-    <span class="check">${sk?'⤳':'✓'}</span><span class="emoji">${hi ? icon(hi, 17) : escapeHtml(h.emoji)}</span>
-    ${chipTextHTML(h)}${badge}</div>`;
+  return `<div class="habit ${on?'on':''}${sk?' skip':''}${sc && sc.rest ? ' rest' : ''}${hnoteGet(draft, h.key) ? ' has-note' : ''}" data-habit="${h.key}" style="${style}" title="${tip} · hold for a note" role="checkbox" tabindex="0" aria-checked="${on}">
+    <span class="check" aria-hidden="true">${sk?'⤳':'✓'}</span><span class="emoji" aria-hidden="true">${hi ? icon(hi, 17) : escapeHtml(h.emoji)}</span>
+    ${chipTextHTML(h)}${sk ? '<span class="sr-only">, skipped</span>' : ''}${badge}</div>`;
 }
 /* What a scheduled habit's chip shows for the Log's day: "rest" on a day off, or this week's
    count for an N-a-week habit (the unsaved draft stands in for the Log's own day). */
@@ -3844,7 +3866,7 @@ document.addEventListener('click', (ev) => {
     autosaveDraft(); return; }
   const ck = ev.target.closest('[data-check]');
   if (ck) { const k = ck.dataset.check, o = ck.dataset.opt; draft[k] = draft[k] || {}; draft[k][o] = !draft[k][o];
-    ck.classList.toggle('on', !!draft[k][o]); autosaveDraft(); return; }
+    ck.classList.toggle('on', !!draft[k][o]); ck.setAttribute('aria-checked', !!draft[k][o]); autosaveDraft(); return; }
   const hdec = ev.target.closest('[data-habit-dec]');
   if (hdec && document.getElementById('s-today').classList.contains('on')) {
     const k = hdec.dataset.habitDec, g = goalFor(k);
@@ -3883,7 +3905,7 @@ document.addEventListener('click', (ev) => {
     else { draft.habits[k] = true; buzz(18); }
     habitTouch(k);
     const now = hVal(draft, k), on = now === H_DONE, sk = now === H_SKIP;
-    hb.classList.toggle('on', on); hb.classList.toggle('skip', sk); hb.classList.toggle('tick', on);
+    hb.classList.toggle('on', on); hb.classList.toggle('skip', sk); hb.classList.toggle('tick', on); hb.setAttribute('aria-checked', on);
     const ckEl = hb.querySelector('.check'); if (ckEl) ckEl.textContent = sk ? '⤳' : '✓';
     const h = HABITS.find(x => x.key === k);
     if (h && h.color) hb.setAttribute('style', `box-shadow: inset 4px 0 0 ${h.color}${on ? `; background:${h.color}1f; border-color:${h.color}` : ''}`);
@@ -4200,8 +4222,8 @@ function showMilestone(n) {
               n >= 21 ? 'Three weeks in — officially unstoppable.' :
               n >= 14 ? 'Two weeks strong — this is a habit now.' : n >= 7 ? 'A whole week, every single day!' : 'Momentum! Keep the chain alive.';
   m.innerHTML = `<div class="mf-wrap">${confetti}</div>
-    <div class="ms-inner">
-      <div class="ms-fire">🔥</div>
+    <div class="ms-inner" role="dialog" aria-label="${n} day streak">
+      <div class="ms-fire" aria-hidden="true">🔥</div>
       <div class="ms-num">${n}</div>
       <div class="ms-title">day streak!</div>
       <div class="ms-msg">${msg}</div>
@@ -4467,12 +4489,20 @@ document.addEventListener('keydown', (ev) => {
     ev.preventDefault(); ev.target.click(); }
 });
 const EDIT_ATTRS = 'role="button" tabindex="0" title="Tap to edit"';
+/* Ticks drawn as a <div role="checkbox">: Space and Enter tick them, and the focus stays on the same tick after the row is drawn again. */
+document.addEventListener('keydown', (ev) => {
+  if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.repeat || ev.isComposing || !ev.target.matches || !ev.target.matches('div[role="checkbox"][tabindex]')) return;
+  ev.preventDefault();
+  const t = ev.target, a = ['data-habit', 'data-check', 'data-toggle'].find(x => t.hasAttribute(x)), v = a && t.getAttribute(a), o = t.getAttribute('data-opt');
+  t.click();
+  if (!t.isConnected && a) { const n = [...document.querySelectorAll(`[${a}]`)].find(e => e.getAttribute(a) === v && e.getAttribute('data-opt') === o && e.getClientRects().length); if (n) n.focus({ preventScroll: true }); }
+});
 
 function taskRow(t, drag) {
   return `<div class="lrow ${t.done?'done':''}" data-id="${t.id}" style="${t.color?`border-left:3px solid ${colorHex(t.color)}`:''}">
     <div class="lrow-main">
       ${drag ? '<span class="drag-handle" data-drag>⠿</span>' : '<span class="drag-handle ghost"></span>'}
-      <div class="check" data-toggle="${t.id}">✓</div>
+      <div class="check" data-toggle="${t.id}" role="checkbox" tabindex="0" aria-checked="${!!t.done}" aria-label="Done: ${escapeHtml(t.text)}">✓</div>
       <div class="txt" data-task-edit="${t.id}" ${EDIT_ATTRS}><span class="ie-t">${escapeHtml(t.text)}</span> ${(!t.done && t.created && t.created!==todayStr())?'<span class="carry">carried</span>':''}</div>
       <button class="pal" data-palette="${t.id}" title="highlight color"${t.color?` style="background:${colorHex(t.color)};border-color:${colorHex(t.color)}"`:''}></button>
       <button class="del" data-del="${t.id}">×</button>
@@ -5821,7 +5851,7 @@ function renderTime() {
     <div class="card">
       <h2>📊 Your day on a 24h scale
         <span class="hint">tap a block to fix or delete it</span></h2>
-      <div class="field"><label>Date</label><input type="date" id="tt-date" value="${ttDate}" max="${todayStr()}"></div>
+      <div class="field"><label for="tt-date">Date</label><input type="date" id="tt-date" value="${ttDate}" max="${todayStr()}"></div>
       ${timelineHTML(ttDate)}
       <div class="tl-legend">${[...new Set(segsForDay(ttDate).map(x => x.seg.act))].map(id => { const a = actById(id); return `<span><span class="dot" style="background:${a.color}"></span>${a.emoji} ${escapeHtml(a.name)}</span>`; }).join('') || '<span class="hint">empty day</span>'}</div>
       ${segListHTML(ttDate)}
@@ -7578,7 +7608,7 @@ function renderDash() {
         ${patterns.map(p => `<div class="pat-row"><span class="pat-ico">${icon(p.ico, 18)}</span><div class="pat-txt"><div class="pat-head">${p.head}</div>${p.sub ? `<div class="pat-sub">${p.sub}</div>` : ''}</div></div>`).join('')}
       </div>`
     : `<div class="card" id="patterns-card"><h2 class="h2-icon">${hicon('lightbulb')}<span>Your patterns</span></h2>
-        <div class="hint">${labsNew() ? nvPatternsEmpty() : 'Log about a week of days and your personal patterns appear here — your sleep sweet spot, which habits go with your better days, your peak focus hours. Computed on your phone, never uploaded.'}</div></div>`;   // NEW VERSION: honest after a week
+        <div class="hint">${nvPatternsEmpty()}</div></div>`;   // honest after a week, for everybody since v317
 
   const overviewHTML = `
     ${(() => {
@@ -7620,6 +7650,8 @@ function renderDash() {
         <div class="hint st-note">Averages for the last 14 days · the arrow compares this week with the one before · Polymath is your day scored out of 100, explained below.</div>
       </div>`;
     })()}
+
+    ${yearPixelsHTML()}
 
     ${patternsCard}
 
@@ -7676,19 +7708,18 @@ function renderDash() {
 
     ${(() => {
       /* Overview ran to ~5,700px on a phone. These four are the reference end of it — the
-         Insights card repeats what Your patterns says better, and the graph, records and year
-         mosaic are things you visit, not read daily — so they fold behind one toggle instead
+         Insights card repeats what Your patterns says better, and the graph and the records
+         are things you visit, not read daily — so they fold behind one toggle instead
          of being cut. The summary names what is inside, so nothing is hidden by surprise. */
       const moreItems = () => [
         ['quick insights', insights.length ? `<div class="card"><h2>💡 Insights <span class="hint">all time</span></h2>
       ${insights.map(t=>`<div style="font-size:13.5px;color:var(--text-dim);padding:7px 0;border-bottom:1px solid var(--border);line-height:1.5">${t}</div>`).join('')}</div>` : ''],
         ['journal graph', `<div class="card"><h2>🕸️ Connections <span class="hint">your journal graph</span></h2><div id="graph-wrap">${graphSVG()}</div></div>`],
         ['best ever', bestEfforts()],
-        ['year in pixels', yearPixelsHTML()],
       ].filter(([, h]) => h);
-      // Speed (12 Dec): the fold's four cards (graph layout, 365 pixels) are built only when it is open.
+      // Speed (12 Dec): the fold's cards (graph layout) are built only when it is open.
       _dashMoreBody = () => moreItems().map(m => m[1]).join('');
-      const names = (insights.length ? ['quick insights'] : []).concat(['journal graph', 'best ever', 'year in pixels']);
+      const names = (insights.length ? ['quick insights'] : []).concat(['journal graph', 'best ever']);
       return `<details class="dash-more" id="dash-more"${dashMore ? ' open' : ''}>
         <summary><span class="dash-more-t">More stats</span><span class="hint">${names.join(' · ')}</span></summary>
         <div id="dash-more-body">${dashMore ? _dashMoreBody() : ''}</div>
@@ -7990,10 +8021,12 @@ function renderHistory() {
   }
   document.getElementById('screen-sub').textContent = `${dates.length} entries`;
   if (!dates.length) { document.getElementById('s-history').innerHTML = tabs + '<div class="empty">No entries yet. Log your first day on the Log tab.</div>'; return; }
+  let ry = todayStr().slice(0, 4);   // a heading where another year begins: from 1 January last December read as this one (the year in every row broke it into two lines)
   const items = dates.map(d => {
     const en = e[d];
     const hc = HABITS.filter(h => hVal(en, h.key, d, e) === H_DONE).length;   // v281: a counter below its goal or a removed habit is not done
-    return `<div class="hist-item" data-hday="${d}" role="button" tabindex="0">
+    const y = d.slice(0, 4), yh = y === ry ? '' : `<h2 class="hist-year">${y}</h2>`; ry = y;
+    return yh + `<div class="hist-item" data-hday="${d}" role="button" tabindex="0">
       <div><div class="hist-date">${prettyDate(d)}</div>
         <div class="hist-meta">${en.journal ? escapeHtml(en.journal.slice(0,46)) + (en.journal.length>46?'…':'') : '—'}</div></div>
       <div class="hist-moods"><span class="pill">${moodFace(en.mood) || '😶'} ${en.mood||'–'}</span><span class="pill">⚡ ${en.energy||'–'}</span><span class="pill">✅ ${hc}/${HABITS.length}</span>${(() => { const c = mediaDayCount(d); return c.p + c.v ? `<span class="pill">${c.p ? '📷 ' + c.p : ''}${c.p && c.v ? ' ' : ''}${c.v ? '🎙 ' + c.v : ''}</span>` : ''; })()}</div>
@@ -8087,7 +8120,7 @@ function historyDayHTML(d) {
   const hl = healthFor(d) || {};
   if (+hl.steps > 0) tile('trending', Math.round(hl.steps).toLocaleString(), 'steps', +hl.distanceKm > 0 ? (+hl.distanceKm).toFixed(1) + ' km' : '');
   if (+hl.screenMin > 0) { tile('phone', fmtHours(hl.screenMin / 60), 'screen time', 'by app ›');   // opens Screen time on this day
-    tiles[tiles.length - 1] = tiles[tiles.length - 1].replace('<div class="hd-tile">', `<button type="button" class="hd-tile st-tile" data-st-open data-st-date="${d}" aria-label="Screen time by app on this day">`).replace(/<\/div>$/, '</button>'); }
+    tiles[tiles.length - 1] = tiles[tiles.length - 1].replace('<div class="hd-tile">', `<button type="button" class="hd-tile st-tile" data-st-open data-st-date="${d}">`).replace(/<\/div>$/, '<span class="sr-only">, by app</span></button>'); }   // its name is what it shows, then where it goes
   const gd = DB.gym()[d];
   const exDone = gd && gd.done ? Object.keys(gd.done).filter(k => gd.done[k]) : [];
   if (exDone.length) tile('dumbbell', exDone.length, exDone.length === 1 ? 'exercise' : 'exercises');
@@ -9128,15 +9161,15 @@ function cueInputHTML(h) {
 }
 function cfgRow(kind, item, deletable) {
   const id = item.key || item.id;
-  const color = item.color || '';
+  const color = item.color || '', nm = escapeHtml(item.label || item.name || '');   // nm: what a screen reader calls this row's fields and buttons
   return `<div class="cfg-row ${item.hidden ? 'hid' : ''}" data-id="${id}">
-    <span class="drag-handle" data-drag>⠿</span>
-    <input class="cfg-emoji" maxlength="4" data-cfg-emoji="${kind}:${id}" value="${escapeHtml(item.emoji || '')}">
-    <input class="cfg-name" data-cfg-name="${kind}:${id}" value="${escapeHtml(item.label || item.name || '')}">
-    <button class="cfg-color" data-cfg-color="${kind}:${id}" title="tap to change color" style="${color ? `background:${color};border-color:${color}` : ''}"></button>
-    ${kind === 'h' ? `<button class="cfg-goal ${item.goal ? 'on' : ''}" data-cfg-goal="${id}" title="daily count goal">${item.goal ? `${item.goal.cmp === 'atmost' ? '≤' : ''}${item.goal.n}` : '🎯'}</button>` : ''}
-    <button class="cfg-hide" data-cfg-hide="${kind}:${id}" title="show / hide">${item.hidden ? '🙈' : '👁'}</button>
-    ${deletable ? `<button class="del" data-cfg-del="${kind}:${id}">×</button>` : '<span style="width:23px"></span>'}
+    <span class="drag-handle" data-drag aria-hidden="true">⠿</span>
+    <input class="cfg-emoji" maxlength="4" data-cfg-emoji="${kind}:${id}" value="${escapeHtml(item.emoji || '')}" aria-label="Emoji for ${nm}">
+    <input class="cfg-name" data-cfg-name="${kind}:${id}" value="${nm}" aria-label="Name">
+    <button class="cfg-color" data-cfg-color="${kind}:${id}" title="tap to change color" aria-label="Colour for ${nm}" style="${color ? `background:${color};border-color:${color}` : ''}"></button>
+    ${kind === 'h' ? `<button class="cfg-goal ${item.goal ? 'on' : ''}" data-cfg-goal="${id}" title="daily count goal"${item.goal ? '' : ` aria-label="Daily count goal for ${nm}"`}>${item.goal ? `${item.goal.cmp === 'atmost' ? '≤' : ''}${item.goal.n}` : '🎯'}</button>` : ''}
+    <button class="cfg-hide" data-cfg-hide="${kind}:${id}" title="show / hide" aria-label="${item.hidden ? 'Show' : 'Hide'} ${nm}">${item.hidden ? '🙈' : '👁'}</button>
+    ${deletable ? `<button class="del" data-cfg-del="${kind}:${id}" aria-label="Delete ${nm}">×</button>` : '<span style="width:23px"></span>'}
   </div>`;
 }
 /* Customize is a HUB of cards; each opens its own sub-page (customPage). */
@@ -16279,7 +16312,8 @@ function lensExtraDefs() {
 /* Per-day totals from the app's other stores, keyed by day. Read-only. */
 function lensExtStores(today, n) {
   const from = addDays(today, -(n || 365)), x = { time: {}, focus: {}, tasks: {}, gym: {}, trip: {}, spend: {}, bmath: {}, brecall: {}, bclash: {} }, add = (m, d, v) => { if (d && d >= from && d <= today && isFinite(v)) m[d] = (m[d] || 0) + v; };
-  try { DB.timelog().forEach(s => { if (s && s.end != null && s.start) add(x.time, todayStr(new Date(s.start)), Math.max(0, (s.end - s.start) / 60000)); }); } catch (e) {}
+  // a block across midnight counts on each day it covers, as on the Time tab (it all went on the day it started)
+  try { DB.timelog().forEach(s => { if (s && s.end != null && s.start) for (let a = s.start, k = 0; a < s.end && k < 400; k++) { const d = todayStr(new Date(a)), b = Math.min(s.end, dayEndMs(d)); add(x.time, d, (b - a) / 60000); a = b; } }); } catch (e) {}
   try { const ph = safeParse(localStorage.getItem('dp.pomohist'), {}) || {}; Object.keys(ph).forEach(d => add(x.focus, d, +ph[d] || 0)); } catch (e) {}
   try { (DB.tasks() || []).forEach(t => { if (t && t.done && t.doneDate) add(x.tasks, t.doneDate, 1); }); } catch (e) {}
   try { const g = DB.gym() || {}; Object.keys(g).forEach(d => { const dn = g[d] && g[d].done; if (dn && typeof dn === 'object') add(x.gym, d, Object.keys(dn).filter(k => dn[k]).length); }); } catch (e) {}
@@ -16778,7 +16812,7 @@ function healthCardHTML() {
     at.calories ? cell(h.calories, 'kcal', 'calories') : '',
     at.sleep ? cell(fmtMin(h.sleepMin), '', h.sleepEst ? 'sleep · phone idle' : 'sleep') : '',
     at.workouts ? cell(fmtMin(h.exerciseMin), '', 'active') : '',
-    at.screentime ? cell(fmtMin(h.screenMin), '', 'screen time').replace('<div class="ts-cell">', '<button type="button" class="ts-cell st-cell" data-st-open aria-label="Screen time by app">').replace(/<\/div>$/, '</button>') : '',
+    at.screentime ? cell(fmtMin(h.screenMin), '', 'screen time').replace('<div class="ts-cell">', '<button type="button" class="ts-cell st-cell" data-st-open>').replace(/<\/div>$/, '<span class="sr-only">, by app</span></button>') : '',
   ].join('') : '';
   const grid = h ? `<div class="health-grid">${cells}</div>${at.band ? bandReadyLineHTML(todayStr()) : ''}`   // build 127: one recovery line, resting HR + HRV
     : `<div class="hint" style="padding:4px 0 8px">${hasPlugin ? 'Not synced yet today — tap Sync.' : 'A browser cannot read these. <b>Daylog from Google Play</b> fills in sleep, steps, calories and screen time from your Android phone by itself.'}</div>`;
@@ -17943,8 +17977,11 @@ function nvBeatsNoise(effect, se) { return se != null && isFinite(se) && isFinit
 /* With the noise check a week-old log often has no pattern yet, and the empty card's "Log about a
    week of days" would then be wrong (persona 3 had logged 7). */
 function nvPatternsEmpty() {
-  const n = contentDates(DB.entriesRO()).length;
+  const E = DB.entriesRO(), D = contentDates(E), n = D.length, H = safeParse(localStorage.getItem('dp.health'), {}) || {};
+  // one mood a day is a whole log, but a pattern needs something to hold next to it
+  const more = D.filter(d => { const x = E[d] || {}, h = H[d] || {}; return x.sleepHours || x.deepWorkHours || h.sleepMin || h.steps || h.screenMin || HABITS.some(k => hVal(x, k.key) === H_DONE); }).length;
   return n < 7 ? 'Log about a week of days and your personal patterns appear here — your sleep sweet spot, which habits go with a better mood, your peak focus hours. Computed on your phone, never uploaded.'
+    : more < 7 ? `${n} days logged. To show what goes with your better days, Daylog needs one more thing next to the mood, on about a week of days: your sleep, a habit or your phone time. Computed on your phone, never uploaded.`
     : `${n} days logged, and nothing stands out from the everyday ups and downs yet. A pattern shows here once a difference is bigger than chance alone would make it, often after two or three weeks. Computed on your phone, never uploaded.`;
 }
 /* Settings ▸ Labs */
@@ -22985,7 +23022,7 @@ function drawStreak(g, H) {
    your Stats page. A tall card has room for twelve small calendars, the way people draw it on paper; the
    shorter post keeps the grid of the app: one row a month, 31 days across. */
 function drawPixels(g, H, arg) {
-  const now = new Date().getFullYear(), yr = /^\d{4}$/.test(String(arg)) ? +arg : now;   // the year on the card it was opened from
+  const now = new Date().getFullYear(), yr = /^\d{4}$/.test(String(arg)) ? +arg : ypDefault(10);   // the year on the card it was opened from, else the one Stats shows
   const e = DB.entries(), tall = H - CARD_BODY >= 500;
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   let logged = 0, sum = 0, moodDays = 0;
@@ -28086,6 +28123,48 @@ function popBlocks(target) {
 document.addEventListener('click', (ev) => {   // real taps only: the app's own el.click() calls pass
   if (!ev.isTrusted || !popBlocks(ev.target)) return;
   ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+}, true);
+/* Keyboard and screen readers (2026-12-28): a pop-up that opens is a dialog, takes the focus, keeps Tab inside it, and gives the
+   focus back where it was when it closes. One watcher for every pop-up popOpenEl() knows. The focus goes to the dialog box itself
+   (no ring drawn), so nothing changes on screen for a finger; Tab then reaches its first button. The welcome and the lock keep their own. */
+let _popWas = null, _popFrom = null, _popKey = '', _popT = 0, _popLastF = null;
+document.addEventListener('focusin', ev => { _popLastF = ev.target; }, true);   // the opener, even when opening the pop-up redrew it
+const POP_TAB = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+function isTypingField(e) { return e.matches ? e.matches('textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="range"]):not([type="file"])') : false; }
+function popTabbables(root) { return [...root.querySelectorAll(POP_TAB)].filter(e => e.getClientRects().length && !e.closest('[hidden], [aria-hidden="true"]') && getComputedStyle(e).visibility !== 'hidden'); }
+function popHere() { try { const p = lockIsOpen() ? null : popOpenEl(); return p && !p.matches('.onboard') ? p : null; } catch (e) { return null; } }
+function popFocusSync() {
+  _popT = 0;
+  const cur = popHere(), a = document.activeElement, lost = !a || a === document.body;
+  if (cur === _popWas && !(cur && lost)) return;   // the same pop-up, unless it was drawn again under the focus
+  if (cur) {
+    if (!_popWas) { const o = lost && !(_popLastF && isTypingField(_popLastF)) ? _popLastF : lost ? null : a; _popFrom = o && o !== document.body && !cur.contains(o) ? o : null;   // never back into a text field the person had left: the phone's keyboard would jump up
+      const at = _popFrom && [..._popFrom.attributes].find(x => /^data-/.test(x.name));
+      _popKey = !_popFrom ? '' : _popFrom.id ? '#' + CSS.escape(_popFrom.id) : at ? `${_popFrom.tagName.toLowerCase()}[${at.name}="${CSS.escape(at.value)}"]` : ''; }
+    let box = cur.matches('[role="dialog"], [role="alertdialog"]') ? cur : cur.querySelector('[role="dialog"], [role="alertdialog"]');
+    if (!box) {
+      box = cur.querySelector(':scope > .copy-box, :scope > .ss-inner, :scope > .ms-inner') || cur;
+      box.setAttribute('role', 'dialog');   // no aria-modal here: POP_SEL counts [aria-modal="true"] as open, closed or not
+      const h = box.querySelector('h1, h2, h3, .ss-head > span');
+      if (!box.hasAttribute('aria-label') && !box.hasAttribute('aria-labelledby') && h) box.setAttribute('aria-label', h.textContent.trim().slice(0, 80));
+    }
+    if (!cur.contains(document.activeElement)) { if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '-1'); box.classList.add('pop-focus'); try { box.focus({ preventScroll: true }); } catch (e) {} }
+  } else {
+    let f = _popFrom; _popFrom = null;
+    if (f && !f.isConnected && _popKey) f = [...document.querySelectorAll(_popKey)].find(e => e.getClientRects().length);   // the opener was drawn again
+    if (f && f.isConnected && f.getClientRects().length && (lost || !a.getClientRects().length || (_popWas && _popWas.contains(a)))) { try { f.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  _popWas = cur;
+}
+new MutationObserver(() => { if (!_popT) _popT = setTimeout(popFocusSync, 30); }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Tab' || ev.defaultPrevented) return;
+  const cur = popHere(); if (!cur) return;
+  const l = popTabbables(cur); if (!l.length) return;
+  const a = document.activeElement, i = l.indexOf(a);
+  if (i < 0) { if (!cur.contains(a) || ev.shiftKey) { ev.preventDefault(); l[ev.shiftKey ? l.length - 1 : 0].focus(); } return; }
+  if (ev.shiftKey && a === l[0]) { ev.preventDefault(); l[l.length - 1].focus(); }
+  else if (!ev.shiftKey && a === l[l.length - 1]) { ev.preventDefault(); l[0].focus(); }
 }, true);
 function show(name) {
   // Leaving Settings abandons a half-finished delete. An in-progress irreversible action

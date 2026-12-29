@@ -176,7 +176,7 @@
   const GET = 'https://github.com/kishore2494/daily-pulse/releases/latest/download/';
   const PROGRAM = {
     win: { name: 'Windows', file: 'Daylog.exe', then: ['Open <b>Daylog.exe</b>. It installs itself.', 'If Windows says it protected your PC, choose <b>More info</b>, then <b>Run anyway</b>. Daylog is not registered with Microsoft yet.'] },
-    mac: { name: 'Mac', file: 'Daylog.dmg', then: ['Open <b>Daylog.dmg</b> and pull Daylog onto <b>Applications</b>.', 'Your Mac says it could not check Daylog, because it is not registered with Apple yet: choose <b>Done</b>. Then open <b>System Settings ▸ Privacy &amp; Security</b>, scroll down and choose <b>Open Anyway</b>. Only once.'] },
+    mac: { name: 'Mac', file: 'Daylog.dmg', then: ['Open <b>Daylog.dmg</b> and pull Daylog onto <b>Applications</b>.', 'Your Mac says it could not check Daylog and offers to move it to the Trash. Nothing is wrong with the file, it is only not registered with Apple yet: choose <b>Done</b>, not <b>Move to Trash</b>. Then open <b>System Settings ▸ Privacy &amp; Security</b>, scroll down and choose <b>Open Anyway</b>. Only once.'] },
   };
   /* Which program fits this computer: 'win', 'mac', or '' (Linux, a phone, an iPad that calls itself a Mac). Pure. */
   function programOf(ua, touch) { return /Android|iPhone|iPad|iPod/.test(ua) ? '' : /Windows/.test(ua) ? 'win' : /Macintosh/.test(ua) && !(touch > 1) ? 'mac' : ''; }
@@ -194,11 +194,11 @@
   };
   function install(web) {
     const k = installKind(), os = program();
-    if (os && !web && k !== 'installed') return sheet(`Daylog for ${PROGRAM[os].name}`, `<p class="hint">A small program, about 1 MB, with its own window. It can also count how long you use each app on this computer, once you say yes in it.</p>${getLink(os, 'btn btn-primary')}
+    if (os && !web) return sheet(`Daylog for ${PROGRAM[os].name}`, `<p class="hint">A small program, about 1 MB, with its own window. It can also count how long you use each app on this computer, once you say yes in it.</p>${getLink(os, 'btn btn-primary')}
       <ol class="dk-how">${PROGRAM[os].then.map(s => `<li>${s}</li>`).join('')}</ol>
       <p class="hint">It starts with an empty diary. To bring your days, connect the same Google Drive in both, or save a backup file here (Settings ▸ Backup &amp; restore) and choose it there.</p>
-      <button type="button" class="btn btn-ghost" id="dk-web">Add it from this browser instead</button>`);
-    if (k === 'prompt') { const o = offer; offer = null; o.prompt(); if (o.userChoice) o.userChoice.then(() => again(), () => {}); return; }
+      ${k === 'installed' ? '' : '<button type="button" class="btn btn-ghost" id="dk-web">Add it from this browser instead</button>'}`);   // already added from the browser: Screen time still offers the program
+    if (k === 'prompt') { const o = offer; offer = null; close(); o.prompt(); if (o.userChoice) o.userChoice.then(() => again(), () => {}); return; }
     if (!HOW[k]) return;
     if (k === 'ios' && window.AddHome) {   // the taps for this very iPhone, with pictures (addhome.js)
       const i = AddHome.now(), can = AddHome.STEPS[AddHome.planId(i)]; AddHome.style();

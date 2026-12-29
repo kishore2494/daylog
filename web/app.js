@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v325';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v326';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -2508,8 +2508,10 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w66',
+  v: 'w67',
   items: [
+    '🔎 <b>What your days know</b> (testing) — Daylog asks your own days hundreds of questions, on your phone, and tells you only what holds: what goes with your better days, a rhythm, the date something changed. First you guess, then your days answer. Switch it on: Settings ▸ Labs ▸ <b>Hidden patterns</b>.',
+    '🎬 <b>Your week, told</b> (testing) — the last seven days as a short story: by a friend, as a nature film, as a live match or as a poem. Touch any number to see the days behind it, and share it as a picture or a video without names. It comes with Hidden patterns, at the top of Stats.',
     '🧩 <b>Another round of repairs</b> — photos you deleted stay deleted when a device connects to Google Drive again, a past day keeps its tasks after "Clear completed", and a new habit is judged only from the day you added it.',
     '📥 <b>CSV that opens cleanly in Excel</b> — lines that start with - or = show as you wrote them, counters like glasses of water are in the file too, and Excel\'s "Unicode text" files can be imported.',
     '💻 <b>Daylog for Windows and Mac</b> — a real download now: a small program with its own window. If you say yes, it also counts how long you use each app on that computer. Get it on your computer at kishore2494.github.io/daily-pulse/landing.html',
@@ -8077,6 +8079,7 @@ function renderDash() {
     <div class="seg-row">${TABS.map(([k, l]) => `<button class="seg-btn ${dashTab===k?'on':''}" data-dashtab="${k}">${l}</button>`).join('')}</div>
     ${/* Overview carries the picker inside its body, above the cards it drives */''}
     ${dashTab === 'time' || dashTab === 'health' ? rangeRow : ''}
+    ${dashTab === 'overview' || dashTab === 'lens' ? hidDoorHTML() : ''}
     ${body}`;
   if (dashTab === 'screen') renderScreen();
   // 'toggle' does not bubble, so the delegated click handlers cannot see it. Remember the fold
@@ -12740,7 +12743,7 @@ function renderSettings() {
     ${group('Support',
       row('id="open-invite"', 'share', 'Tell a friend', 'A card or a link · how people find Daylog') +
       (tipPlugin() ? row('id="open-tip"', 'heart', 'Support Daylog', 'An optional tip · unlocks nothing', 'set-tip') : ''))}
-    ${group('Labs', labsRowHTML() + (window.Mind ? Mind.labsRow() : ''))}
+    ${group('Labs', hidRowHTML() + labsRowHTML() + (window.Mind ? Mind.labsRow() : ''))}
     <p class="set-about">Daylog ${APP_VERSION} · Your data stays on this phone${s.syncUrl ? ' and your Google Sheet' : window.Drive && Drive.on() ? ' and in your own Google Drive' : ''} · <a href="privacy.html" target="_blank" rel="noopener">Privacy policy</a></p>`;
   if (settingsPage === 'storage') storageMeasure();
 }
@@ -15221,6 +15224,7 @@ const BACKUP_EXCLUDED = [
   'devapps', 'appsShare', 'appcatAt', // app time of your other devices (read again from your Drive), this device's yes to sharing its own, when a category last changed here
   'drive', 'driveTok', 'driveClient', 'labsDrive', 'driveWas', 'copies', 'sheetHas', 'linkWas',   // Google Drive sync: this device's connection and its one-hour pass (never in a file)
   'mind',                              // Understand meaning (Labs): which model file this device has (never in a file: the numbers are rebuilt here)
+  'hidden',                            // Hidden patterns (Labs): on/off, what was shown and guessed on this device; the findings are worked out again from the entries
   'touched', 'pausedAct', 'pausedPid', 'timelogDel', 'listAt', 'listDel', 'gymAt', 'cfgAt',
   'tlDirty',                           // days whose time summary waits for a re-sum on this install
   'sheetScript',                       // which script version this device's sync link answered with
@@ -18330,6 +18334,54 @@ function dialRowHTML() {
         <span class="set-sub">${on ? 'On · ' : ''}Your day as a 24-hour dial, habits as beads that drop into it, every past day a coin. Only one test design is on at a time. Switch back any time, nothing is lost.</span></span>
       <span class="at-tog ${on ? 'on' : ''}" aria-hidden="true"><span class="at-knob"></span></span></button>`;
 }
+/* Hidden patterns (hidden.js, hidden-engine.js, stage.js, hidden.css): dp.hidden.on. Its files load only when it is opened. */
+function hidState() { const v = safeParse(localStorage.getItem('dp.hidden'), {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+function hidOn() { return !!hidState().on; }
+let _hidP = null;
+function hidLoad() {
+  if (window.HP) return Promise.resolve();
+  const q = '?v=' + APP_VERSION.slice(1);
+  const add = (tag, o) => new Promise((ok, no) => { const el = Object.assign(document.createElement(tag), o); el.onload = ok; el.onerror = () => { el.remove(); no(new Error('hidden')); }; document.head.appendChild(el); });
+  return _hidP || (_hidP = Promise.all([add('link', { rel: 'stylesheet', href: 'hidden.css' + q }), add('script', { src: 'hidden-engine.js' + q }), add('script', { src: 'stage.js' + q })]).then(() => add('script', { src: 'hidden.js' + q })).catch(e => { _hidP = null; throw e; }));
+}
+/* Your week, told (week.js, week-facts.js, tell.js, week-bank.json, week.css): on together with Hidden patterns. */
+let _weekP = null;
+function weekLoad() {
+  if (window.WK) return Promise.resolve();
+  const q = '?v=' + APP_VERSION.slice(1);
+  const add = (tag, o) => new Promise((ok, no) => { const el = Object.assign(document.createElement(tag), o); el.onload = ok; el.onerror = () => { el.remove(); no(new Error('week')); }; document.head.appendChild(el); });
+  return _weekP || (_weekP = Promise.all([hidLoad(), add('link', { rel: 'stylesheet', href: 'week.css' + q }), add('script', { src: 'tell.js' + q }), add('script', { src: 'week-facts.js' + q })]).then(() => add('script', { src: 'week.js' + q })).catch(e => { _weekP = null; throw e; }));
+}
+function weekOpen() { return weekLoad().then(() => WK.open(), () => toast('Could not load it. Connect to the internet once and try again.', 'err')); }
+function hidOpen() { return hidLoad().then(() => HP.open(), () => toast('Could not load it. Connect to the internet once and try again.', 'err')); }
+function hidRowHTML() {
+  const on = hidOn();
+  return `<button class="set-row set-labs" id="set-hidden" ${togAria(on, 'Hidden patterns (testing)')}>
+      <span class="set-ico">${icon('search', 21)}</span>
+      <span class="set-txt"><span class="set-lbl">Hidden patterns (testing)</span>
+        <span class="set-sub">${on ? 'On · the doors are at the top of Stats. ' : ''}Daylog asks your own days hundreds of questions, on this phone, and tells you only what holds: what goes with your better days, rhythms, the date something changed. With it: your week, told as a short story.</span></span>
+      <span class="at-tog ${on ? 'on' : ''}" aria-hidden="true"><span class="at-knob"></span></span></button>`;
+}
+/* The two doors on Stats: 24 beads in the colours of the last logged moods, and the last seven days on a hill. */
+function hidDoorHTML() {
+  if (!hidOn()) return '';
+  const E = DB.entriesRO(), m = Object.keys(E).filter(d => E[d] && +E[d].mood > 0).sort().slice(-24).map(d => +E[d].mood), s = hidState(), n = Object.keys(s.seen || {}).length;
+  const dots = Array.from({ length: 24 }, (_, i) => { const a = i * 2.39996, r = 6.6 * Math.sqrt(i + 0.6); return `<circle cx="${(38 + r * Math.cos(a)).toFixed(1)}" cy="${(38 + r * Math.sin(a)).toFixed(1)}" r="2.9" fill="${m[i] != null ? moodColor(m[i]) : '#3a4270'}"/>`; }).join('');
+  const door = (id, pic, t, sub, bg) => `<button class="hp-door" id="${id}" type="button" style="position:relative;display:block;width:100%;text-align:left;border:0;border-radius:20px;padding:18px 18px 18px 104px;min-height:104px;margin:0 0 12px;background:${bg};color:#f6f1e6;font:inherit;overflow:hidden"><svg viewBox="0 0 76 76" aria-hidden="true" style="position:absolute;left:14px;top:50%;margin-top:-38px;width:76px;height:76px">${pic}</svg>
+    <b style="display:block;font-size:18px;font-weight:700">${t}</b><small style="display:block;margin-top:4px;font-size:14px;line-height:1.4;color:rgba(246,241,230,.82)">${sub}</small></button>`;
+  // the last seven days as beads on a hill
+  const w7 = Array.from({ length: 7 }, (_, i) => { const e = E[addDays(todayStr(), i - 7)]; return e && +e.mood > 0 ? +e.mood : null; }), y7 = w7.map(v => 52 - ((v == null ? 5 : v) - 1) * 3.6), x7 = i => 6 + i * 10.7;
+  const hill = `<path d="M0 76V${y7[0] + 6}${y7.map((y, i) => `L${x7(i).toFixed(1)} ${(y + 6).toFixed(1)}`).join('')}L76 ${y7[6] + 6}V76Z" fill="#17694a"/>` + y7.map((y, i) => `<circle cx="${x7(i).toFixed(1)}" cy="${y.toFixed(1)}" r="4.1" fill="${w7[i] == null ? '#33604f' : moodColor(w7[i])}"/>`).join('');
+  return `<div id="hp-doors">${door('hp-door', dots, 'What your days know', n ? `${n} ${n === 1 ? 'pattern' : 'patterns'} found so far. Ask them again.` : 'Hundreds of questions, asked of your own days. See what holds, and how well you know yourself.', '#0b1030')}${door('wk-door', hill, 'Your week, told', 'The last seven days as a story: by a friend, as a nature film, as a live match or as a poem.', '#07291f')}</div>`;
+}
+function hidRefresh() { const x = document.getElementById('hp-doors'); if (x) { const t = document.createElement('div'); t.innerHTML = hidDoorHTML(); if (t.firstElementChild) x.replaceWith(t.firstElementChild); } }
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest && ev.target.closest('#set-hidden, #hp-door, #wk-door'); if (!t) return;
+  if (t.id === 'hp-door') { hidOpen(); return; }
+  if (t.id === 'wk-door') { weekOpen(); return; }
+  const on = !hidOn(), s = hidState(); buzz(12); if (on) s.on = 1; else delete s.on; safeSet('dp.hidden', JSON.stringify(s)); renderSettingsIfShown();
+  if (on) hidOpen(); else toast('Hidden patterns is off. What it found stays for when you switch it on again.');
+});
 document.addEventListener('click', (ev) => {
   if (!ev.target.closest || !ev.target.closest('#set-labs2')) return;
   const on = !dialOn(); buzz(12);
@@ -28197,6 +28249,8 @@ function handleBack() {
   //    scrim — the user pressed back and nothing appeared to happen at all.
   const ssh = document.getElementById('sharesheet');
   if (ssh && ssh.classList.contains('on')) { shareSheetClose(); return; }
+  if (window.WK && WK.back()) return;   // Your week, told covers the whole screen
+  if (window.HP && HP.back()) return;   // Hidden patterns covers the whole screen
   const svh = document.getElementById('savesheet');
   if (svh && svh.classList.contains('on')) { saveSheetClose(); return; }
   if (dialOn() && !document.querySelector('.copy-modal.on, .drawer.on, .mview.on, .milestone.on, .disc-pop.on') && Dial.back()) return;   // DIAL: its sheet, wall or quick-add menu

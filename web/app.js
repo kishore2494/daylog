@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v321';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v322';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -1089,7 +1089,7 @@ lockBoot();
   const orig = Date.prototype.toLocaleDateString, cache = new Map();
   Date.prototype.toLocaleDateString = function (loc, opts) {
     if (isNaN(this.getTime()) || (loc != null && typeof loc !== 'string')) return orig.call(this, loc, opts);
-    const k = (loc || '') + '|' + (opts ? JSON.stringify(opts) : '');
+    const k = (loc || '') + '|' + (opts ? JSON.stringify(opts) : '') + '|' + this.getTimezoneOffset();   // a formatter keeps the time zone it was made in (a flight with the app open)
     let f = cache.get(k);
     if (!f) { try { f = new Intl.DateTimeFormat(loc, opts || undefined); } catch (e) { return orig.call(this, loc, opts); } if (cache.size < 200) cache.set(k, f); }
     return f.format(this);
@@ -1453,8 +1453,9 @@ function hVal(entry, key, day, ents) {
   const s = habitSched(key);
   return s && schedRest(s, key, day, ents) ? H_SKIP : v;
 }
+function isPlain(o) { return !!o && typeof o === 'object' && !Array.isArray(o); }
 function hBase(entry, key) {
-  if (!entry || !entry.habits || !(key in entry.habits)) return H_MISS;
+  if (!entry || !isPlain(entry.habits) || !(key in entry.habits)) return H_MISS;
   const v = entry.habits[key];
   const g = goalFor(key);
   if (g) {                                   // count semantics: 0 here means "zero logged", NOT skip
@@ -1469,7 +1470,7 @@ function hBase(entry, key) {
    into the EMA instead of a flat fail. Booleans stay 0/1. */
 function hFrac(entry, key) {
   const g = goalFor(key);
-  if (g && entry && entry.habits && (key in entry.habits)) {
+  if (g && entry && isPlain(entry.habits) && (key in entry.habits)) {
     const v = entry.habits[key];
     const n = typeof v === 'number' ? v : (v === true ? g.n : 0);
     if (g.cmp === 'atmost') return n <= g.n ? 1 : 0;
@@ -2042,6 +2043,7 @@ function applyRemoteState(remote) {
       // failed every pull; a string was spread into the day as "0", "1", …; junk keys broke Stats.
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !r || typeof r !== 'object' || Array.isArray(r)) { remoteBehind = true; return; }
       if (r.sample) return;   // a preview sent by an older Daylog: never taken in, nor mixed into a real day here (that day would be marked as a preview too)
+      ['habits', 'habitsAt', 'hnotes', 'hnotesAt'].forEach(k => { if (r[k] != null && !isPlain(r[k])) { delete r[k]; remoteBehind = true; } });   // "habits": "yes": taken in as it was, the Log could not open that day
       if (!l || l.sample) { local[d] = r; changed = true; return; }   // a real day takes the place of the preview
       const rNewer = (r.updatedAt || '') >= (l.updatedAt || '');
       const older = rNewer ? l : r, newer = rNewer ? r : l;
@@ -2275,16 +2277,13 @@ function tabWiped() {
   _wiped = true; clearTimeout(pushTimer); _pushPending = null; _pendingSave = null; _gymPending = null; _tabKeys.clear();
   setTimeout(() => location.reload(), 300);
 }
-/* A field whose text is stored nowhere yet: half a new task, a search, a form being filled in. */
-function tabUnsaved(sec) {
-  let raws = null;
-  return [...sec.querySelectorAll('input, textarea')].some(f => {
-    if (!isTypingField(f) || f.value === f.defaultValue || f.matches('[data-num], [data-txt], [data-numtime], [data-ex-log]')) return false;   // those are saved by the flush below
-    if (f.value.length < 3) return true;
-    raws = raws || [...TAB_KEYS].map(k => localStorage.getItem(k) || '');
-    const q = JSON.stringify(f.value).slice(1, -1); return !raws.some(r => r.includes(q));
-  });
-}
+/* A field whose text is stored nowhere yet: half a new task, a search, a form being filled in. Every changed field
+   counts, except those that save with each letter (the first four are saved by the flush in tabCatchUp). Looking the
+   text up in the stores instead lost a new task that was named like an old one. A field added to this list must have
+   an 'input' handler that saves it. */
+const TAB_SAVES = ['num', 'txt', 'numtime', 'ex-log', 'note', 'planname', 'blk', 'doctitle', 'memprop', 'cfg-emoji', 'cfg-name', 'cfg-cue', 'dsec-title', 'dfield-label', 'dchecks-opts',
+  'gx-name', 'gx-sets', 'core-label', 'nav-label', 'day-name', 'rem-time', 'rem-label'].map(k => `[data-${k}]`).join() + ', #ntfy-topic, #dd-journal';
+function tabUnsaved(sec) { return [...sec.querySelectorAll('input, textarea')].some(f => isTypingField(f) && f.value !== f.defaultValue && !f.matches(TAB_SAVES)); }
 function tabBusy(sec) {
   if (Date.now() - _tabTouch < 1200 || _tabIme) return true;
   if (popOpenEl() || _lk || _mediaBusy || _film || (_br && _br.phase === 'play') || (_lr && sec.id === 's-recordings') || (_trip && sec.id === 's-trips')) return true;
@@ -2310,7 +2309,7 @@ function tabRedraw(sec) {
   const kept = []; all().forEach((e, i) => { if (e.scrollLeft || e.scrollTop) kept.push([i, cls(e), e.scrollLeft, e.scrollTop]); });
   const a = document.activeElement, inside = a && a !== document.body && sec.contains(a), id = inside && a.id, typing = inside && isTypingField(a);
   const car = typing && typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null, at = inside && !id ? all().indexOf(a) : -1, atCls = inside ? cls(a) : '';
-  sec.style.minHeight = sec.offsetHeight + 'px';   // long lists get their real height a frame after they are drawn; without this the page fell to the top
+  sec.classList.add('whole');   // Stats and History lay a card out only when it comes near the screen: until then the page is short, and the place in it was lost
   if (name === 'today') renderToday();
   else if (name === 'time') renderTime();   // openTime would go back to today
   else if (name === 'gym') { const v = [gymView, _gyPick, _bmSel, _bmFaced]; openGym(); [gymView, _gyPick, _bmSel, _bmFaced] = v; if (gymView !== 'home') renderGym(); }
@@ -2323,7 +2322,6 @@ function tabRedraw(sec) {
     if (n && cls(n) === atCls && n.focus) { n.focus({ preventScroll: true }); if (car) try { n.setSelectionRange(Math.min(car[0], n.value.length), Math.min(car[1], n.value.length)); } catch (e) {} }
   }
   window.scrollTo({ top: y, behavior: 'instant' });   // the page's own scrolling is smooth: it would ride down from the top
-  requestAnimationFrame(() => requestAnimationFrame(() => { sec.style.minHeight = ''; }));
 }
 
 /* ============================================================
@@ -2447,9 +2445,11 @@ function bedwakeField(f) {
 }
 // Deep work (or any duration field): hours + minutes selectors → decimal hours (#log-2)
 function durationField(f) {
-  const dur = draft[f.key]; const H = dur !== '' && dur != null ? Math.floor(dur) : ''; const M = dur !== '' && dur != null ? Math.round((dur - Math.floor(dur)) * 60) : '';
-  const hopts = Array.from({ length: 17 }, (_, i) => `<option value="${i}" ${H === i ? 'selected' : ''}>${i} h</option>`).join('');
-  const mopts = [0, 15, 30, 45].map(m => `<option value="${m}" ${M === m ? 'selected' : ''}>${m} m</option>`).join('');
+  const dur = draft[f.key], t = dur !== '' && dur != null && +dur >= 0 ? Math.round(+dur * 60) : null, H = t == null ? '' : Math.floor(t / 60), M = t == null ? '' : t % 60;
+  const hopts = Array.from({ length: Math.max(17, (H || 0) + 1) }, (_, i) => `<option value="${i}" ${H === i ? 'selected' : ''}>${i} h</option>`).join('');
+  // tracked time is seldom a quarter hour: without its own minute in the list, 1 h 36 m opened as "1 h 0 m" and a change of the hour dropped the 36
+  const mins = [0, 15, 30, 45]; if (M !== '' && !mins.includes(M)) { mins.push(M); mins.sort((a, b) => a - b); }
+  const mopts = mins.map(m => `<option value="${m}" ${M === m ? 'selected' : ''}>${m} m</option>`).join('');
   return `<div class="field"><label>${escapeHtml(f.label)} ${f.req ? '<span class="req">*</span>' : ''} <span class="hint">duration</span></label>
     <div class="dur-pick">
       <select data-dur-h="${f.key}"><option value="">–</option>${hopts}</select>
@@ -2461,8 +2461,8 @@ function txtField(f) {
     <textarea data-txt="${f.key}" placeholder="optional">${escapeHtml(draft[f.key]||'')}</textarea></div>`;
 }
 function checksField(f) {
-  const sel = draft[f.key] || {};
-  const chips = f.options.map(o => `<div class="habit ${sel[o]?'on':''}" data-check="${f.key}" data-opt="${escapeHtml(o)}" role="checkbox" tabindex="0" aria-checked="${!!sel[o]}">
+  const sel = draft[f.key] || {}, on = o => Object.prototype.hasOwnProperty.call(sel, o) && !!sel[o];   // an option may be named "constructor"
+  const chips = f.options.map(o => `<div class="habit ${on(o)?'on':''}" data-check="${f.key}" data-opt="${escapeHtml(o)}" role="checkbox" tabindex="0" aria-checked="${on(o)}">
     <span class="check" aria-hidden="true">✓</span><span>${escapeHtml(o)}</span></div>`).join('');
   return `<div class="field"><label>${escapeHtml(f.label)}</label><div class="habits">${chips}</div></div>`;
 }
@@ -2488,6 +2488,7 @@ function renderDeepSections() {
 const WHATS_NEW = {
   v: 'w64',
   items: [
+    '🧩 <b>More small repairs</b> — Stats no longer freezes after you restore some older backups, the deep-work picker keeps the minutes you tracked, and dates stay right when you travel with the app open.',
     '☁️ <b>Google Drive, now for everyone</b> — keep a copy of your Daylog in your own Google Drive and use it on your phone and your computer. Settings ▸ Your data ▸ <b>Google Drive</b>. It stays off until you connect it, and Daylog sees only the files it made itself.',
     '✍️ <b>Articles open again</b> — an article with more than one block could not be opened or continued. Fixed, and nothing you wrote was lost.',
     '📄 <b>The PDF report speaks your language</b> — habits and names in Tamil, Hindi, Arabic or with an emoji now show as you wrote them, and long names no longer run into the numbers.',
@@ -3962,7 +3963,7 @@ document.addEventListener('click', (ev) => {
     }
     autosaveDraft(); return; }
   const ck = ev.target.closest('[data-check]');
-  if (ck) { const k = ck.dataset.check, o = ck.dataset.opt; draft[k] = draft[k] || {}; draft[k][o] = !draft[k][o];
+  if (ck) { const k = ck.dataset.check, o = ck.dataset.opt; draft[k] = draft[k] || {}; draft[k][o] = !(Object.prototype.hasOwnProperty.call(draft[k], o) && draft[k][o]);
     ck.classList.toggle('on', !!draft[k][o]); ck.setAttribute('aria-checked', !!draft[k][o]); autosaveDraft(); return; }
   const hdec = ev.target.closest('[data-habit-dec]');
   if (hdec && document.getElementById('s-today').classList.contains('on')) {
@@ -6644,7 +6645,8 @@ function computePatterns() {
 
   // 5 — peak focus window (which 2 hours hold the most tracked work)
   const hourMs = Array(24).fill(0);
-  DB.timelog().forEach(s => { if (s.act !== 'work') return; const end = s.end == null ? Date.now() : s.end; let t = s.start;
+  DB.timelog().forEach(s => { if (s.act !== 'work') return; const end = s.end == null ? Date.now() : +s.end; let t = +s.start;   // a backup can hold times as text: "1766…" + chunk never ended
+    if (!(t > 0)) return;
     while (t < end) { const d = new Date(t); const hEnd = new Date(d); hEnd.setMinutes(59, 59, 999); const chunk = Math.min(end, hEnd.getTime() + 1) - t; hourMs[d.getHours()] += chunk; t += chunk; } });
   if (hourMs.reduce((a, b) => a + b, 0) >= 5 * 3.6e6) {
     let best = 0; for (let i = 0; i < 23; i++) if (hourMs[i] + hourMs[i + 1] > hourMs[best] + (hourMs[best + 1] || 0)) best = i;
@@ -9797,7 +9799,7 @@ document.addEventListener('input', (ev) => {
     if (r.f) { r.f.label = dfl.value; saveDeepCfg(r.cfg); } return; }
   const dco = ev.target.closest('[data-dchecks-opts]');
   if (dco) { const cfg = deepCfg(); const sec = cfg.find(s => s.id === dco.dataset.dchecksOpts);
-    if (sec && sec.checks) { sec.checks.options = dco.value.split(',').map(x => x.trim()).filter(Boolean); saveDeepCfg(cfg); } return; }
+    if (sec && sec.checks) { sec.checks.options = dco.value.split(',').map(x => x.trim()).filter(x => x && x !== '__proto__'); saveDeepCfg(cfg); } return; }
   // gym renames / sets
   const gxn = ev.target.closest('[data-gx-name]');
   if (gxn) { const cfg = gymCfg(); cfg.ex[gxn.dataset.gxName] = Object.assign({}, cfg.ex[gxn.dataset.gxName], { name: gxn.value }); saveGymCfg(cfg); return; }
@@ -12902,7 +12904,8 @@ const FEEDBACK_EMAIL = '';   // fallback: opens the user's mail app (no GitHub l
 // download, toast + a native notification. (#menu-8)
 /* The PDF's built-in letters are Western European only: a habit named in Tamil or Hindi, or with an emoji, came out as
    wrong signs. Such a line is drawn by the phone, which has the letters and knows how they join, and goes in as a small
-   picture. Long text wraps at `max` instead of running into the number on the right. Returns how many lines it took. */
+   picture. Long text wraps at `max` instead of running into the number on the right. Returns how many lines it took.
+   `place(lines)` may start a new page first; it returns the height to write at. */
 const PDF_OWN = /^[\x20-\x7e\xa0-\xff\u20ac\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026]*$/;
 function pdfWrap(text, max, wide) {
   const out = []; let line = '';
@@ -12916,13 +12919,13 @@ function pdfWrap(text, max, wide) {
   if (line) out.push(line);
   return out.length ? out : [''];
 }
-function pdfText(doc, text, x, y, max, step) {
+function pdfText(doc, text, x, y, max, step, place) {
   const s = String(text), size = doc.getFontSize();
   let ctx = null; const own = PDF_OWN.test(s), cv = own ? null : document.createElement('canvas');
   if (cv) { try { ctx = cv.getContext('2d'); } catch (e) {} }
-  if (own || !ctx) { const lines = pdfWrap(own ? s : s.replace(/[^\x20-\x7e\xa0-\xff]/g, '?'), max, t => doc.getTextWidth(t)); lines.forEach((l, i) => doc.text(l, x, y + i * step)); return lines.length; }
+  if (own || !ctx) { const lines = pdfWrap(own ? s : s.replace(/[^\x20-\x7e\xa0-\xff]/g, '?'), max, t => doc.getTextWidth(t)); if (place) y = place(lines.length); lines.forEach((l, i) => doc.text(l, x, y + i * step)); return lines.length; }
   const Z = 4, font = `${size * Z}px system-ui, sans-serif`; ctx.font = font;
-  const lines = pdfWrap(s, max * Z, t => ctx.measureText(t).width);
+  const lines = pdfWrap(s, max * Z, t => ctx.measureText(t).width); if (place) y = place(lines.length);
   lines.forEach((l, i) => {
     ctx.font = font; const w = Math.min(Math.ceil(ctx.measureText(l).width) + 2 * Z, Math.ceil(max * Z) + 2 * Z), up = Math.ceil(size * Z * 1.15), h = Math.ceil(size * Z * 1.6);
     cv.width = Math.max(w, 1); cv.height = h; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, h);
@@ -12942,8 +12945,8 @@ async function generatePdfReport() {
   const num = k => { const v = dates.map(d => e[d][k]).filter(x => x != null && x !== '' && !isNaN(+x)); return v.length ? v.reduce((a, b) => a + +b, 0) / v.length : null; };
   const fmt = (v, d = 1) => v == null ? '–' : (+v).toFixed(d);
   const heading = t => { ensure(34); doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(70, 90, 210); doc.text(t, M, y); y += 6; doc.setDrawColor(222, 226, 238); doc.line(M, y, W - M, y); y += 15; };
-  const row = (l, r) => { ensure(48); doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(45, 45, 60);
-    const n = pdfText(doc, l, M, y, W - 2 * M - doc.getTextWidth(String(r)) - 16, 14); doc.text(String(r), W - M, y, { align: 'right' }); y += 18 + (n - 1) * 14; };
+  const row = (l, r) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(45, 45, 60);
+    const n = pdfText(doc, l, M, y, W - 2 * M - doc.getTextWidth(String(r)) - 16, 14, k => { ensure(18 + (k - 1) * 14); return y; }); doc.text(String(r), W - M, y, { align: 'right' }); y += 18 + (n - 1) * 14; };
   doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(22, 22, 34); doc.text('Daylog — Report', M, y); y += 22;
   // A report built while the sample preview is active is computed over seeded Math.random()
   // days, because nothing filters `sample: true` out of the analytics. Saying so on the page
@@ -28410,7 +28413,7 @@ function show(name) {
   if (leaving) { voiceSaveIfRecording(); voiceHalt(); recPlayHalt(); }   // a long recording itself keeps going
   if (name !== 'focus') try { fsClose(); } catch (e) {}   // the Focus space is the Focus tab's page: away go its canvas, sounds and wake lock
   mediaViewClose();
-  document.querySelectorAll('.screen').forEach(s => s.classList.remove('on'));
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('on', 'whole'));
   const sec = document.getElementById('s-' + name);
   if (sec) sec.classList.add('on');
   scrSeenMark(name);   // "Have you tried…" never suggests a screen you use

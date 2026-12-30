@@ -7,7 +7,7 @@
   /* kind: a = lists of words, one from each · s = slots · say = what it means (for whoever writes) · ex = an example value of each slot */
   const KIND = {
     days: { a: [['all', 'most', 'some', 'few']], s: ['days'], say: a => `The diary was opened on {days} (${{ all: 'every single day', most: 'most days', some: 'about half the week', few: 'only a few days, which is perfectly fine' }[a[0]]}).`, ex: { days: '6 days' } },
-    mood: { a: [['up', 'down', 'same'], S3], s: ['mood', 'mood_was'], say: a => a[0] === 'same' ? 'The mood of the week held level: {mood}, and {mood_was} the time before (scale 1 to 10).' : `The mood of the week went ${a[0]} ${size(a[1])}: from {mood_was} to {mood} (scale 1 to 10).`, ex: { mood: '7.2', mood_was: '6.4' } },
+    mood: { a: [['up', 'down', 'same'], S3], s: ['mood', 'mood_was'], say: a => a[0] === 'same' ? 'The mood of the week held level: {mood}, and {mood_was} is the usual (scale 1 to 10).' : `The mood of the week went ${a[0]} ${size(a[1])}: from {mood_was} to {mood} (scale 1 to 10).`, ex: { mood: '7.2', mood_was: '6.4' } },
     shape: { a: [['rise', 'fall', 'dip', 'peak', 'steady', 'jumpy']], s: [], say: a => `Within the week, the mood ${{ rise: 'climbed from start to end', fall: 'started high and sank towards the end', dip: 'sank in the middle and came back', peak: 'was highest in the middle of the week', steady: 'was very steady, day after day', jumpy: 'jumped up and down from day to day' }[a[0]]}.` , ex: {} },
     energy: { a: [['up', 'down'], S3], s: ['energy', 'energy_was'], say: a => `Energy went ${a[0]} ${size(a[1])}: from {energy_was} to {energy} (scale 1 to 10).`, ex: { energy: '6.1', energy_was: '5.2' } },
     best: { a: [], s: ['best_day'], say: () => 'The best day by mood was {best_day}.', ex: { best_day: 'Thursday' } },
@@ -32,7 +32,7 @@
     words: { a: [['up', 'down', 'same']], s: ['words'], say: a => `They wrote {words} in the journal${a[0] === 'same' ? '' : a[0] === 'up' ? ', more than before' : ', fewer than before'}.`, ex: { words: '1,240 words' } },
     quote: { a: [], s: ['quote_day', 'quote'], say: () => 'On {quote_day} they wrote this line in their diary: {quote} (you do not know what it says; quote marks are already in the slot).', ex: { quote_day: 'Sunday', quote: '“Lunch with Amma, she laughed so much”' } },
     mark: { a: [], s: ['mark'], say: () => 'A small milestone this week: {mark}.', ex: { mark: 'your 100th day in Daylog' } },
-    pattern: { a: [['held', 'broke']], s: ['pattern', 'pattern_times'], say: a => `A pattern Daylog found earlier in this person's own data is: "{pattern}". This week it ${a[0] === 'held' ? 'held true' : 'did not hold'}, {pattern_times}.`, ex: { pattern: 'you sleep longer after a long walk', pattern_times: '3 of 4 times' } },
+    pattern: { a: [['held', 'broke']], s: ['pattern', 'pattern_times'], say: a => `A pattern Daylog found earlier in this person's own data is: "{pattern}". This week it ${a[0] === 'held' ? 'held true, {pattern_times}' : 'did not hold: it came true {pattern_times} (the slot says "only 1 of 4 times" or "not once in 3 times")'}.`, ex: { pattern: 'you sleep longer after a long walk', pattern_times: '3 of 4 times' } },
     first: { a: [], s: ['first'], say: () => 'Something that had not happened for a long time or ever: {first}.', ex: { first: 'your first trip since October' } },
   };
   function size(w) { return { little: 'a little', clear: 'clearly', big: 'a lot' }[w]; }
@@ -72,13 +72,15 @@
     if (!loose && (voice === 'poem' ? words < 16 || words > 75 || lines.length < 4 || lines.length > 10 : words < 22 || words > 105 || lines.length > 3)) bad.push('length ' + words + '/' + lines.length);
     CLAIM.forEach(([re, ok, free]) => { if (ok.some(k => kinds.has(k)) || (free && free.includes(voice))) return; const m = bare.match(re); if (m) bad.push('claims ' + m[0]); });
     /* the way it went: the part of the sentence around a slot must not say the opposite */
-    const parts = t.split(/(?<=[.!?;])\s+|\n+|,\s+(?=(?:and|but|while|as|with|though|yet)\b)|\s+(?=(?:while|but|though|whereas|yet)\b)/);
+    const parts = t.replace(/([.!?;])\s+/g, '$1\n').split(/\n+|,\s+(?=(?:and|but|while|as|with|though|yet)\b)|\s+(?=(?:while|but|though|whereas|yet)\b)/);
     facts.forEach(f => { const s = WAYS[f.k], way = f.a[0]; if (!s || (way !== 'up' && way !== 'down')) return;
       parts.forEach(p => { if (!s.some(x => p.includes('{' + x + '}'))) return; const others = facts.filter(g => g !== f && WAYS[g.k] && WAYS[g.k].some(x => p.includes('{' + x + '}')) && g.a[0] !== way); if (others.length) return; const q = p.replace(/\{[^}]*\}/g, ' '), u = UP.test(q), d = DOWN.test(q); if (way === 'up' ? d && !u : u && !d) bad.push('wrong way: ' + f.k); }); });
     facts.forEach(f => { if (f.a[0] !== 'same' || !WAYS[f.k]) return; parts.forEach(p => { if (WAYS[f.k].some(x => p.includes('{' + x + '}')) && !facts.some(g => g !== f && WAYS[g.k] && WAYS[g.k].some(x => p.includes('{' + x + '}')))) { const q = p.replace(/\{[^}]*\}/g, ' '); if (UP.test(q) !== DOWN.test(q) && !/\b(?:no|not|neither|nor|than)\b/i.test(q)) bad.push('not the same: ' + f.k); } }); });
     return bad;
   }
-  const fill = (text, facts) => { const v = {}; facts.forEach(f => Object.assign(v, f.s)); return String(text).replace(/\{([a-z_0-9]+)\}/g, (m, s) => v[s] != null ? v[s] : m); };
+  /* a value that is half a sentence gets a capital letter where a sentence begins */
+  const val = (text, at, slot, v) => /^(?:pattern|pattern_times|first|mark)$/.test(slot) && /(?:^|[.!?…]["”’]?\s+|\n)$/.test(text.slice(0, at)) ? v.charAt(0).toUpperCase() + v.slice(1) : v;
+  const fill = (text, facts) => { const v = {}; facts.forEach(f => Object.assign(v, f.s)); text = String(text); return text.replace(/\{([a-z_0-9]+)\}/g, (m, s, at) => v[s] != null ? val(text, at, s, v[s]) : m); };
 
-  root.Tell = { KIND, VOICES, line, input, slotsOf, allSlots, check, fill, size };
+  root.Tell = { KIND, VOICES, line, input, slotsOf, allSlots, check, fill, val, size };
 })(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : globalThis);

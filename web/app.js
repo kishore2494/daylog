@@ -5,7 +5,7 @@
 
 'use strict';
 
-const APP_VERSION = 'v333';   // shown in More ▸ About so you can confirm the build on each device
+const APP_VERSION = 'v334';   // shown in More ▸ About so you can confirm the build on each device
 
 /* Corruption-proof localStorage reads: one interrupted write (force-kill mid-save is a
    real Android failure mode) must degrade to defaults, never white-screen the boot. */
@@ -1672,7 +1672,7 @@ function syncState(touched) {
     projectnames: safeParse(localStorage.getItem('dp.pjnames'), {}),
     finaccts: finAccts(), fintx: finTx(), finmarks: finMarks(),
     finbudget: finBudgets(), fincats: safeParse(localStorage.getItem('dp.fincats'), []), finset: finSet(),
-    meals: mealPlan(), meallib: mealLib(), mealshop: mealShop(), thoughts: rtList(),
+    meals: mealPlan(), meallib: mealLib(), mealshop: mealShop(), thoughts: rtList(), mirror: mirrorList(),
     intentcfg: safeParse(localStorage.getItem('dp.intentcfg'), null) || undefined,   // absent until set here: a phone that never chose has no say
     autocfg: safeParse(localStorage.getItem('dp.autocfg'), null) || undefined,   // the same: absent until something was set here
     gapskip: safeParse(localStorage.getItem('dp.gapskip'), {}),
@@ -2511,8 +2511,9 @@ function renderDeepSections() {
    Testers get silent web updates; this makes improvements visible so they keep
    giving feedback. Bump WHATS_NEW.v to re-show with new items. */
 const WHATS_NEW = {
-  v: 'w71',
+  v: 'w72',
   items: [
+    '📷 <b>Photo to calories</b> — take a photo of your plate and Daylog names the dish: 295 of them, from idli and biryani to pizza. Tap the right one, tap how much, and the meal shows a range, such as about 500 kcal. The photo is read on your phone, not sent and not kept. No photo at hand? Type the dish. Menu ▸ <b>Meals</b> ▸ Photo to calories.',
     '💬 <b>Your words</b> (testing) — how you talk and how you think, from what you say and write: your pace, your pauses, the filler words you lean on, where you say always and never, and what is different on low days. One sentence gets a second look, with a few good questions. Tell a story three times, shorter each time. And twenty questions about you, with your days beside the answers. It all happens on this device. At the top of Stats with Hidden patterns.',
     '🎙️ <b>One Talk button on the Log</b> — tap it, talk, tap Done, and your words stand in the journal of that day. It records right there, shows how far the writing is, and the first tap asks what you want: written down for you, typed while you speak, or just the sound. You can change that under the button.',
     '✨ <b>Clearer screens</b> — empty screens say in one line what belongs there, with examples to tap. Settings pages have one way back and less to read, the Time screen steps through days with arrows, and Stats always shows the tab you are on.',
@@ -13048,7 +13049,7 @@ document.addEventListener('click', async (ev) => {
     // The photo database must really go too. A flag survives the reload so a delete that was
     // blocked or slow is finished at the next start; the time limit means the reload always comes.
     try { localStorage.setItem('dp.mediaWipe', '1'); } catch (e) {}
-    const wiped = Promise.all([mediaWipe(), recWipe(), tripWipe(), window.DriveMedia && DriveMedia.wipe ? DriveMedia.wipe() : true, window.Drive ? Drive.copyForget() : true, window.Mind ? Mind.forget() : true, window.Speech ? Speech.forget() : true]).then(([ok, ok2]) => { if (ok && ok2) localStorage.removeItem('dp.mediaWipe'); });
+    const wiped = Promise.all([mediaWipe(), recWipe(), tripWipe(), window.DriveMedia && DriveMedia.wipe ? DriveMedia.wipe() : true, window.Drive ? Drive.copyForget() : true, window.Mind ? Mind.forget() : true, window.Speech ? Speech.forget() : true, foodForget()]).then(([ok, ok2]) => { if (ok && ok2) localStorage.removeItem('dp.mediaWipe'); });
     Promise.all([Promise.race([wiped, new Promise(r => setTimeout(r, 5000))]), new Promise(r => setTimeout(r, 900))])
       .then(() => location.reload());
     return;
@@ -15408,6 +15409,7 @@ const BACKUP_EXCLUDED = [
   'autoSeen', 'moveOn',             // the time log's "Daylog fills this in" was read; this phone notices travel (Android's permission is per phone)
   'devapps', 'appsShare', 'appcatAt', // app time of your other devices (read again from your Drive), this device's yes to sharing its own, when a category last changed here
   'drive', 'driveTok', 'driveClient', 'labsDrive', 'driveWas', 'copies', 'sheetHas', 'linkWas',   // Google Drive sync: this device's connection and its one-hour pass (never in a file)
+  'food',                              // Photo to calories (food.js): which file this device has
   'speech',                            // Write down what I say (speech.js): the switch, languages, queue and which files this device has
   'mind',                              // Understand meaning (Labs): which model file this device has (never in a file: the numbers are rebuilt here)
   'hidden',                            // Hidden patterns (Labs): on/off, what was shown and guessed on this device; the findings are worked out again from the entries
@@ -17730,7 +17732,7 @@ const DISC_LIST = [
   { s: 'gym', e: '💪', t: 'Gym', l: 'Your workout plan and a 3D muscle map that shows what is ready to train today.' },
   { s: 'money', e: '💰', t: 'Money', l: 'Note what you spend and earn, set budgets, and see where your money goes each month.' },
   { s: 'trips', e: '🚶', t: 'Trips', l: 'Record a walk, run or ride with GPS and see the route, pace and distance.' },
-  { s: 'meals', e: '🥗', t: 'Meals', l: 'Plan your meals for the week and get a shopping list from them.' },
+  { s: 'meals', e: '🥗', t: 'Meals', l: 'A photo of your plate gives the calories. Plan the week and get a shopping list.' },
   { s: 'notes', e: '📝', t: 'Notes', l: 'Quick notes and lists, searchable with everything else you write.' },
   { s: 'memories', e: '📸', t: 'Memories', l: 'Keep the moments worth remembering, with photos, and see them again on this day next year.' },
   { s: 'brain', e: '🧠', t: 'Brain gym', l: 'Short games for your mind: speed maths, number memory and colour clash. Your scores show up next to your sleep.' },
@@ -18553,6 +18555,9 @@ function ringsOpen() {
   if (!window.Rings && !_ringP) _ringP = Promise.all([add('link', { rel: 'stylesheet', href: 'rings.css' + q }), add('script', { src: 'rings.js' + q })]);
   return (_ringP || Promise.resolve()).then(() => Rings.open(), () => { _ringP = null; toast('Could not load it. Connect to the internet once and try again.', 'err'); });
 }
+/* What Your words keeps (mirror.js): dp.mirror, a flat list that syncs item by item. b: the twenty answers, t: a thought talked through, p: an exercise (numbers only), n: a sentence not to bring back. */
+function mirrorList() { const v = safeParse(localStorage.getItem('dp.mirror'), []); return Array.isArray(v) ? v.filter(x => x && x.id) : []; }
+function mirrorSave(list) { const ok = listSave('dp.mirror', list); pushState(); return ok; }
 /* Your words (mirror-facts.js, mirror.js, mirror.css): how you talk, how you think, twenty questions. A door on Stats with Hidden patterns. */
 let _wordP = null;
 function wordsOpen(tab) {
@@ -27007,6 +27012,7 @@ const ML_ICO = {
   cart: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   tick: '<path d="M20 6 9 17l-5-5"/>',
+  minus: '<path d="M5 12h14"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
 };
 function mlSvg(name, size, fill) {
@@ -27079,11 +27085,12 @@ function mealSrc(tok) {
 function mealsOn(day, slot, plan) { return (plan || mealPlan()).filter(x => x.day === day && (!slot || x.slot === slot)); }
 const ML_SLOT_ORDER = { b: 0, l: 1, d: 2, s: 3 };
 function mealBySlot(a, b) { return (ML_SLOT_ORDER[a.slot] - ML_SLOT_ORDER[b.slot]) || 0; }
-function mealAdd(day, slot, src) {
+function mealAdd(day, slot, src, extra) {   // extra: { eaten, cal } from Photo to calories
   const r = mealLibEnsure(src);
   if (r.added && !mealSaveLib(r.lib)) return null;
   const plan = mealPlan(), first = !plan.length, m = r.m;
   const item = { id: mealId('ml'), day, slot, name: m.name, emoji: m.emoji, diet: m.diet || '', tags: (m.tags || []).slice(), lib: m.id };
+  if (extra) Object.assign(item, extra);
   plan.push(item);
   if (!mealSavePlan(plan)) return null;
   // the first meal anyone plans brings "Today's meals" onto their Log (hidden until there is one)
@@ -27101,6 +27108,7 @@ function mealSwap(id, src, eat) {
   if (mealNorm(p.name) !== mealNorm(m.name) && p.day <= todayStr()) {
     if (!p.was) p.was = p.name; else if (mealNorm(p.was) === mealNorm(m.name)) delete p.was;
   }
+  if (mealNorm(p.name) !== mealNorm(m.name)) delete p.cal;   // another dish: its calories are not known yet
   Object.assign(p, { name: m.name, emoji: m.emoji, diet: m.diet || '', tags: (m.tags || []).slice(), lib: m.id });
   if (eat && p.day <= todayStr()) p.eaten = true;
   return mealSavePlan(plan);
@@ -27288,11 +27296,26 @@ function mealMeta(m, extra) {
   const bits = [MEAL_DIETS[m.diet], ...(m.tags || []).map(t => MEAL_TAGS[t]), extra].filter(Boolean);
   return bits.length ? `${mealDietMark(m.diet)}<span>${bits.join(' · ')}</span>` : '';
 }
+/* Photo to calories (food.js): cal on a meal = { d dish, u amount, g grams, q how many, k kcal, lo, hi }. Only what was eaten counts. */
+function mealCalText(p) { const c = p.cal; return c && c.k != null ? `${c.k ? `about ${c.k.toLocaleString('en-US')} kcal` : 'almost no calories'}` : ''; }
+function mealCalDay(items) {
+  const ate = items.filter(p => p.eaten), c = ate.filter(p => p.cal && p.cal.k != null).map(p => p.cal); if (!c.length) return '';
+  const r = x => Math.round(x / 10) * 10, n = x => r(x).toLocaleString('en-US'), sum = k => c.reduce((a, x) => a + (+x[k] || 0), 0);
+  return `<div class="ml-cal"><b>About ${n(sum('k'))} kcal</b><span>likely ${n(sum('lo'))} to ${n(sum('hi'))}${c.length < ate.length ? ` · ${c.length} of ${ate.length} eaten meals counted` : ''}</span></div>`;
+}
+let _foodP = null;
+function foodForget() { if (window.Food) return Food.forget(); try { return caches.delete('daylog-food-1').catch(() => true); } catch (e) { return true; } }   // everything deleted: the photo reader's file too
+function foodOpen(o) {
+  const q = '?v=' + APP_VERSION.slice(1);
+  const add = (tag, a) => new Promise((ok, no) => { const el = Object.assign(document.createElement(tag), a); el.onload = ok; el.onerror = () => { el.remove(); no(new Error('food')); }; document.head.appendChild(el); });
+  if (!window.Food && !_foodP) _foodP = Promise.all([add('link', { rel: 'stylesheet', href: 'food.css' + q }), add('script', { src: 'food-table.js' + q })]).then(() => add('script', { src: 'food.js' + q }));
+  return (_foodP || Promise.resolve()).then(() => Food.open(o), () => { _foodP = null; toast('Could not load it. Connect to the internet once and try again.', 'err'); });
+}
 function mealChipHTML(p, canEat) {
   return `<div class="ml-chip ${p.eaten ? 'eaten' : ''}">
     <button class="ml-chip-main" data-ml-item="${escapeHtml(p.id)}" aria-label="${escapeHtml(p.name)}: options">
       <span class="ml-emo" aria-hidden="true">${escapeHtml(p.emoji || '🍲')}</span>
-      <span class="ml-chip-t"><b>${escapeHtml(p.name)}</b><span class="ml-meta">${p.eaten ? `<span class="ml-ate">Eaten</span>` : ''}${mealMeta(p)}${p.was ? `<span class="ml-was">instead of ${escapeHtml(p.was)}</span>` : ''}</span></span>
+      <span class="ml-chip-t"><b>${escapeHtml(p.name)}</b><span class="ml-meta">${p.eaten ? `<span class="ml-ate">Eaten</span>` : ''}${p.cal ? `<span class="ml-kc">${mealCalText(p)}</span>` : ''}${mealMeta(p)}${p.was ? `<span class="ml-was">instead of ${escapeHtml(p.was)}</span>` : ''}</span></span>
     </button>
     ${canEat ? `<button class="ml-eat ${p.eaten ? 'on' : ''}" data-ml-eat="${escapeHtml(p.id)}" aria-pressed="${!!p.eaten}" aria-label="${p.eaten ? 'Eaten' : 'Mark eaten'}: ${escapeHtml(p.name)}">${mlSvg('tick', 17)}</button>` : ''}
   </div>`;
@@ -27328,6 +27351,7 @@ function renderMeals() {
     <div class="ml-strip ${anim}" id="ml-strip">${strip}</div>
     <div class="ml-prog"><div class="ml-prog-bar"><span style="width:${Math.round(filled / 28 * 100)}%"></span></div><span>${filled}/28</span></div>
     <div class="ml-acts">
+      ${mlDay <= today ? `<button class="ml-act" data-ml-photo="${mlDay}">${mlSvg('camera', 16)}<span>Photo to calories</span></button>` : ''}
       ${canCopy ? `<button class="ml-act" id="ml-copy">${mlSvg('copy', 16)}<span>Copy last week</span></button>` : ''}
     </div>
   </div>`;
@@ -27344,6 +27368,7 @@ function mealDayHTML(days, plan, week) {
   const day = `<div class="card ml-day">
     <div class="ml-day-h"><div><b>${escapeHtml(mealWeekday(d, 'long'))}</b><span>${escapeHtml(shortDate(d))}</span></div>
       ${d === today ? `<span class="ml-pill">${items.length ? `${eaten} of ${items.length} eaten` : 'Today'}</span>` : d < today && items.length ? `<span class="ml-pill dim">${eaten} of ${items.length} eaten</span>` : ''}</div>
+    ${mealCalDay(items)}
     ${MEAL_SLOTS.map(s => {
       const its = items.filter(p => p.slot === s.k);
       const sug = its.length ? null : mealSuggest(d, s.k, plan);
@@ -27418,15 +27443,16 @@ function mealsLogCard(day) {
     const slot = MEAL_SLOTS.find(s => s.k === p.slot) || MEAL_SLOTS[0];
     return `<div class="ml-lrow ml-s-${p.slot} ${p.eaten ? 'eaten' : ''}">
       <span class="ml-emo" aria-hidden="true">${escapeHtml(p.emoji || '🍲')}</span>
-      <span class="ml-lt"><b>${escapeHtml(p.name)}</b><span>${slot.label}${p.was ? ` · instead of ${escapeHtml(p.was)}` : ''}</span></span>
+      <span class="ml-lt"><b>${escapeHtml(p.name)}</b><span${p.cal ? ' class="two"' : ''}>${slot.label}${p.cal ? ` · <span class="ml-nb">${mealCalText(p)}</span>` : ''}${p.was ? ` · instead of ${escapeHtml(p.was)}` : ''}</span></span>
       ${canEat ? `<button class="ml-ibtn" data-ml-swap="${escapeHtml(p.id)}" aria-label="Had something else instead of ${escapeHtml(p.name)}">${mlSvg('swap', 17)}</button>
       <button class="ml-eat ${p.eaten ? 'on' : ''}" data-ml-eat="${escapeHtml(p.id)}" aria-pressed="${!!p.eaten}" aria-label="${p.eaten ? 'Eaten' : 'Mark eaten'}: ${escapeHtml(p.name)}">${mlSvg('tick', 17)}</button>` : ''}
     </div>`;
   }).join('');
   return `<div class="card ml-log">${head}
-    ${items.length ? `<div class="ml-prog-bar ml-log-bar"><span style="width:${Math.round(eaten / items.length * 100)}%"></span></div><div class="ml-lrows">${rows}</div>`
+    ${items.length ? `<div class="ml-prog-bar ml-log-bar"><span style="width:${Math.round(eaten / items.length * 100)}%"></span></div>${mealCalDay(items)}<div class="ml-lrows">${rows}</div>`
       : `<p class="ml-log-none">Nothing planned for ${isToday ? 'today' : 'this day'} yet.</p>`}
     <div class="ml-log-foot">${open.map(s => `<button class="ml-log-add" data-ml-add="${day}|${s.k}">${mlSvg('plus', 14)}${s.label}</button>`).join('')}
+      ${canEat ? `<button class="ml-log-add" data-ml-photo="${day}">${mlSvg('camera', 14)}Photo</button>` : ''}
       <button class="ml-log-open" data-ml-open="${day}">Planner ›</button></div>
   </div>`;
 }
@@ -27476,6 +27502,7 @@ function mealSheetRender() {
         <button class="ml-big" data-ml-act="repeat">${mlSvg('repeat', 20)}<span>Repeat on…</span></button>
         <button class="ml-big" data-ml-act="edit">${mlSvg('pencil', 20)}<span>Edit meal</span></button>
       </div>
+      ${canEat ? `<button class="ml-calb" data-ml-act="cal">${mlSvg('utensils', 18)}<span>${p.cal ? `<b>${mealCalText(p).replace(/^a/, 'A')}</b>${p.cal.k ? `likely ${p.cal.lo.toLocaleString('en-US')} to ${p.cal.hi.toLocaleString('en-US')} · ` : ''}change the amount` : '<b>Add calories</b>pick the dish and how much'}</span></button>` : ''}
       <button class="ml-remove" data-ml-act="remove">${mlSvg('trash', 16)} Remove from ${p.day === todayStr() ? 'today' : escapeHtml(prettyDate(p.day))}</button>`;
   } else if (s.mode === 'repeat') {
     const p = mealPlan().find(i => i.id === s.id);
@@ -27586,6 +27613,7 @@ document.addEventListener('click', (ev) => {
     if ((b = t.closest('[data-ml-act]'))) {
       const act = b.dataset.mlAct, plan = mealPlan(), p = plan.find(x => x.id === s.id); if (!p) { mealSheetClose(); return; }
       if (act === 'eat') { const on = mealEatToggle(p.id); mealSheetClose(); mealsRefresh(); if (on !== null) { buzz(on ? 12 : 6); toast(on ? `${p.name} · eaten` : 'Unmarked'); } return; }
+      if (act === 'cal') { const id = p.id; mealSheetClose(); foodOpen({ edit: id }); return; }
       if (act === 'swap') { mlSheet = { mode: 'add', day: p.day, slot: p.slot, swap: p.id, q: '', f: 'all', back: s }; mealSheetRender(); return; }
       if (act === 'repeat') { mlSheet = { mode: 'repeat', id: p.id, pick: [], back: s }; mealSheetRender(); return; }
       if (act === 'edit') {
@@ -27652,6 +27680,7 @@ document.addEventListener('click', (ev) => {
     if (on !== null) { buzz(on ? 12 : 6); mealsRefresh(); }
     return;
   }
+  if ((b = t.closest('[data-ml-photo]'))) { const [day, slot] = b.dataset.mlPhoto.split('|'); foodOpen(Object.assign({ day }, slot ? { slot } : {})); return; }
   if ((b = t.closest('[data-ml-add]'))) { const [day, slot] = b.dataset.mlAdd.split('|'); mealSheetOpen({ mode: 'add', day, slot, q: '', f: 'all' }); return; }
   if ((b = t.closest('[data-ml-swap]'))) { const p = mealPlan().find(x => x.id === b.dataset.mlSwap); if (p) mealSheetOpen({ mode: 'add', day: p.day, slot: p.slot, swap: p.id, eat: true, q: '', f: 'all' }); return; }
   if ((b = t.closest('[data-ml-open]'))) { navigateTo('meals'); mealsGoDay(b.dataset.mlOpen); renderMeals(); return; }
@@ -28274,7 +28303,7 @@ const NAV_DEF = [
   { k: 'plans',    ico: 'list',     label: 'Plans',   adv: true, blurb: 'Checklists for anything with steps.' },
   { k: 'projects', ico: 'layers',   label: 'Projects', adv: true, blurb: 'Bigger efforts with milestones — and the hours you actually logged against them.' },
   { k: 'money',    ico: 'wallet',   label: 'Money',   adv: true, blurb: 'Accounts, spending and net worth, with patterns against your mood and sleep.' },
-  { k: 'meals',    ico: 'utensils', label: 'Meals',   adv: true, blurb: "Plan the week's meals, get the shopping list, tick off what you ate." },
+  { k: 'meals',    ico: 'utensils', label: 'Meals',   adv: true, blurb: "Calories from a photo, the week's meals and the shopping list." },
   { k: 'ask',      ico: 'sparkle',  label: 'Ask',     adv: true, blurb: 'Ask questions about your own data. No AI model, works offline.' },
   { k: 'focus',    ico: 'target',   label: 'Focus',   primary: true },
   { k: 'waves',    ico: 'radio',    label: 'Waves', adv: true, blurb: 'Ambient sounds for focus.' },
@@ -28508,6 +28537,7 @@ function handleBack() {
   if (mrd && mrd.classList.contains('on')) { mrClose(); return; }
   if (mediaViewIsOpen()) { mediaViewClose(); return; }
   if (_rec) { voiceStop(false); return; }   // back while recording saves the note, like leaving does
+  if (window.Food && Food.back()) return;   // Photo to calories
   if (mealSheetIsOpen()) { mealSheetBack(); return; }   // the Meals sheet: edit/repeat step back, else it closes
   for (const id of ['tip-ask', 'rate-ask']) {   // the tip and review sheets
     const x = document.getElementById(id); if (x && x.classList.contains('on')) { x.classList.remove('on'); return; }
@@ -29440,7 +29470,7 @@ refreshStreak();
 if (localStorage.getItem('dp.tlDirty')) syncTimelog();   // days a time-log change left un-summed when the app was killed
 // A delete-everything whose photo database did not finish going is finished first.
 if (localStorage.getItem('dp.mediaWipe') === '1' && mediaSupported()) {
-  Promise.race([Promise.all([mediaWipe(), recWipe(), window.DriveMedia && DriveMedia.wipe ? DriveMedia.wipe() : true, window.Drive ? Drive.copyForget() : true, window.Mind ? Mind.forget() : true, window.Speech ? Speech.forget() : true]).then(([ok, ok2]) => { if (ok && ok2) localStorage.removeItem('dp.mediaWipe'); }), new Promise(r => setTimeout(r, 5000))])
+  Promise.race([Promise.all([mediaWipe(), recWipe(), window.DriveMedia && DriveMedia.wipe ? DriveMedia.wipe() : true, window.Drive ? Drive.copyForget() : true, window.Mind ? Mind.forget() : true, window.Speech ? Speech.forget() : true, foodForget()]).then(([ok, ok2]) => { if (ok && ok2) localStorage.removeItem('dp.mediaWipe'); }), new Promise(r => setTimeout(r, 5000))])
     .then(() => { mediaLoad(); recBoot(); });
 } else { mediaLoad(); recBoot(); }   // recBoot: reattach to a recording that kept going while the app was closed
 // Returning from the standalone How-to guide (index.html?go=settings) lands on Settings, not home.

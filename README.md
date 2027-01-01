@@ -9,7 +9,7 @@ A private diary, habit tracker and life log for Android. No account, no ads, no 
 <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.jpg" width="24%" alt="A year in pixels">
 </p>
 
-**Get it:** [Google Play](https://play.google.com/store/apps/details?id=io.github.kishore2494.dailypulse) · [in the browser](https://kishore2494.github.io/daily-pulse/) · [Windows and Mac](https://kishore2494.github.io/daily-pulse/landing.html#computer) · or [build it yourself](#build-it-yourself)
+**Get it:** [Google Play](https://play.google.com/store/apps/details?id=io.github.kishore2494.dailypulse) · [APK without Google libraries](https://github.com/kishore2494/daylog/releases/latest) · [in the browser](https://kishore2494.github.io/daily-pulse/) · [Windows and Mac](https://kishore2494.github.io/daily-pulse/landing.html#computer) · or [build it yourself](#build-it-yourself)
 
 ## What it does
 
@@ -63,6 +63,9 @@ Android asks for those that need a yes at the moment you use the feature, and th
 | Voice to text, photo to calories, search by meaning | yes, on the phone | yes, on the phone |
 
 Everything else is the same. Moving from one to the other: Settings ▸ Backup & restore.
+
+The APKs under [Releases](https://github.com/kishore2494/daylog/releases) are the `foss` edition, signed with this certificate (SHA-256):
+`441835b01b8af654fc6c65380c2322deb632d4eac898a64a36a9d857a16aa6a6`. Google Play signs the other one with its own key, so the two cannot replace each other.
 
 ## How it is built
 

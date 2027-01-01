@@ -13,7 +13,7 @@ git clone -q --depth 1 --filter=blob:none --sparse https://gitlab.com/fdroid/fdr
 mkdir -p metadata build logs tmp unsigned; chmod 0600 config.yml config/*.yml
 sed "s/COMMIT/$COMMIT/" /src/fdroid/$id.yml > metadata/$id.yml
 chown -R vagrant $home_vagrant; git config --system --add safe.directory '*'
-# as long as the repository is not public: take it from here
+# LOCAL=1: from this folder instead of GitHub, for a commit that is not pushed
 [ -z "$LOCAL" ] || git config --system url."file:///src/.git".insteadOf https://github.com/kishore2494/daylog.git
 fd() { sudo --preserve-env --user vagrant env PATH=$fdroidserver:$(sudo --user vagrant -i printenv PATH) PYTHONPATH=$fdroidserver:$fdroidserver/examples PYTHONUNBUFFERED=true HOME=$home_vagrant GRADLE_USER_HOME=$home_vagrant/.gradle serverwebroot=/tmp "$@"; }
 case ${1:-build} in

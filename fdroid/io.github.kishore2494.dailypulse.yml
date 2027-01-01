@@ -21,6 +21,7 @@ AutoName: Daylog
 
 RepoType: git
 Repo: https://github.com/kishore2494/daylog.git
+Binaries: https://github.com/kishore2494/daylog/releases/download/v%v/Daylog-%v.apk
 
 Builds:
   - versionName: '339'
@@ -34,6 +35,8 @@ Builds:
       - foss
     build: ../../engine/build.sh
     ndk: 28.2.13676358
+
+AllowedAPKSigningKeys: 441835b01b8af654fc6c65380c2322deb632d4eac898a64a36a9d857a16aa6a6
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+$

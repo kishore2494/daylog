@@ -18,7 +18,7 @@ jobs:
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: |
           mkdir -p out; chmod 777 out
-          docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" -e LOCAL=1 -e COMMIT=$(git rev-parse HEAD) registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie bash /src/fdroid/check.sh $GITHUB_JOB
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" -e COMMIT=$(git rev-parse HEAD) registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie bash /src/fdroid/check.sh $GITHUB_JOB
       - uses: actions/upload-artifact@v4
         if: github.job == 'build'
         with: { name: fdroid-apk, path: out, retention-days: 14 }

@@ -19,7 +19,7 @@ await shot('focus', () => { navigateTo('focus'); scrollTo(0, 0); });
 await shot('trips', () => { navigateTo('trips'); scrollTo(0, 0); });
 await shot('ai', () => { navigateTo('settings'); settingsPage = 'ai'; renderSettings(); scrollTo(0, 0); });
 await shot('settings', () => { settingsPage = null; renderSettings(); scrollTo(0, 0); });
-// The guide (web/guide/img): the same days, dark like the page they stand on
+// The guide (web/guide/img): the same days, dark like the page they stand on. The page uses them as WebP, quality 80, same size.
 mkdirSync('out/guide', { recursive: true });
 await p.evaluate(() => { const s = DB.settings(); s.mode = 'navy'; DB.saveSettings(s); }); await p.reload(); await p.until(READY); await p.sleep(1500);
 const page = async (n, go, re) => { await p.evaluate(go); await p.sleep(n === 'gym' ? 9000 : 1200); await p.evaluate(re ? to(re) : 'scrollTo(0, 0)'); await p.sleep(700); await p.evaluate(() => { document.querySelectorAll('.toast, #toast, #wn-pop, #disc-pop').forEach(x => x.remove()); }); await p.shot(`out/guide/${n}.jpg`, 88); console.log('guide', n); };

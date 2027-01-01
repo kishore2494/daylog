@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - name: feedback opens an issue here, no mail address in the pages
+        run: grep -q "^const FEEDBACK_EMAIL = '';" web/app.js
       - id: kept
         uses: actions/cache@v4
         with: { path: engine/out, key: "engine-${{ env.NDK_VERSION }}-${{ hashFiles('engine/**') }}" }

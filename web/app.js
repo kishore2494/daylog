@@ -13247,7 +13247,7 @@ document.addEventListener('change', (ev) => {
    sent anywhere by itself (tools/check-release.mjs refuses a release that sets it and does not say so).
    The F-Droid edition opens a new issue at the source code instead, where everybody can read along. */
 const FEEDBACK_URL = '';
-const FEEDBACK_EMAIL = 'akishorekumar2494@gmail.com';
+const FEEDBACK_EMAIL = '';
 function makerLink(subject, body) {
   return FOSS || !FEEDBACK_EMAIL ? 'https://github.com/kishore2494/daylog/issues/new?title=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body)
     : 'mailto:' + FEEDBACK_EMAIL + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);

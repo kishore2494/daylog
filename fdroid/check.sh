@@ -23,7 +23,8 @@ case ${1:-build} in
     apt-get -qq install -y python3-pip python3-venv > /dev/null; python3 -m venv /tmp/v; /tmp/v/bin/pip -q install check-jsonschema; /tmp/v/bin/check-jsonschema --schemafile schemas/metadata.json metadata/$id.yml
     apt-get -qq install -y python3-markdown-it jq > /dev/null; fd ./tools/check-fastlane.py $id > /tmp/fastlane.json; jq -r '.[] | .severity + ": " + .description' /tmp/fastlane.json; ! jq -r '.[].severity' /tmp/fastlane.json | grep -vx info
     # a newer version is found by its tag, and the recipe names the newest one
-    if [ -n "$(git -C /src tag -l 'v*')" ]; then cp metadata/$id.yml /tmp/before.yml; fd fdroid checkupdates --auto --allow-dirty -v $id 2>&1 | tail -15; diff /tmp/before.yml metadata/$id.yml && echo "checkupdates: up to date"; fi ;;
+    new=v$(sed -n "s/^CurrentVersion: '\(.*\)'$/\1/p" metadata/$id.yml)
+    if [ -z "$(git -C /src tag -l "$new")" ]; then echo "checkupdates: looked at when the tag $new is there"; else cp metadata/$id.yml /tmp/before.yml; fd fdroid checkupdates --auto --allow-dirty -v $id 2>&1 | tail -15; diff /tmp/before.yml metadata/$id.yml && echo "checkupdates: up to date"; fi ;;
   build)
     fd fdroid scanner --verbose --exit-code $id 2>&1 | grep -vE '^[0-9: ,-]+DEBUG: (>|Popen)' | tail -40
     fd fdroid build --verbose --test --refresh-scanner --on-server --no-tarball $id:$(sed -n 's/^    versionCode: //p' metadata/$id.yml | tail -1) 2>&1 | tail -400

@@ -1,8 +1,8 @@
 AntiFeatures:
   NonFreeNet:
     en-US: Three optional AI model files are downloaded from GitHub Pages after a
-      tap. They work on the phone; once one is there, the app looks once a day for a
-      newer file.
+      tap. They work on the phone; once one is there, the app looks once a day for
+      a newer file.
   TetheredNet:
     en-US: The optional street map behind a trip, off by default, loads tiles from
       tile.openstreetmap.org.

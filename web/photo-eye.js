@@ -2,7 +2,7 @@
    The network is the picture half of SigLIP 2 (Google, Apache 2.0), kept in 4 bits and worked out here with whole numbers. No library, no server.
    File: "DFM1", header length (u32), header (JSON), then the parts the header names. */
 (function (root) {
-const CORES = ['', ''];   // the fast steps as WebAssembly: eye-core-dot (relaxed SIMD, Chrome 114), eye-core (SIMD, Chrome 91)
+const CORES = ['', ''];   // the fast steps as WebAssembly, with relaxed SIMD (Chrome 114) and with SIMD (Chrome 91): engine/cores of kishore2494/daylog
   const TOP = 6, STEP = 512, gt = new Float32Array(2 * TOP * STEP + 2); for (let i = 0; i < gt.length; i++) { const x = i / STEP - TOP; gt[i] = .5 * x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + .044715 * x * x * x))); }
   async function load(buf, opt) {
     opt = opt || {}; const u8 = new Uint8Array(buf); if (String.fromCharCode(u8[0], u8[1], u8[2], u8[3]) !== 'DFM1') throw new Error('not an eye file');

@@ -2,7 +2,7 @@
    Strategy: NETWORK-FIRST for the app's own files (so you ALWAYS get the latest
    when online), with cache fallback so it still works fully offline, and a time limit
    (NET_WAIT_MS) so a silent network never leaves a white screen. */
-const CACHE = 'daily-pulse-v337';
+const CACHE = 'daily-pulse-v338';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js',
   './workout-anims.js', './workout-plan.js',
@@ -13,7 +13,7 @@ const ASSETS = [
   './addhome.js',   // iPhone: the install guide and what an iPhone can do
   './auto.js',   // the day that fills itself in
   './devices.js', './drive.js', './drive-media.js',   // Google Drive sync (Labs)
-  './mind.js', './words.js', './words-worker.js',   // Understand meaning (Labs); the model file itself is not here
+  './mind.js', './words.js', './words-worker.js',   // Understands what you write; the model file itself is not here
   './speech.js', './speech-audio.js', './speech-worker.js',   // Write down what I say; speech.js keeps the engine and the language file itself
   './hidden.js', './hidden.css', './hidden-engine.js', './hidden-worker.js', './stage.js',   // Hidden patterns (Labs)
   './rings.js', './rings.css',   // Your days as rings (Labs)
@@ -40,7 +40,7 @@ self.addEventListener('install', (e) => {
 /* Focus space scenes and sound loops (site/focus/) are about 1.8 MB that most people never open,
    so they are NOT in ASSETS. Each is cached the first time it is fetched, cache-first, in a cache
    of its own that a release keeps. Change the name only if a file there is replaced. */
-const MEDIA_CACHE = 'daylog-focus-media-1';
+const MEDIA_CACHE = 'daylog-focus-media-2';
 const MODEL_CACHE = 'daylog-model-1';   // the language model (mind.js fetches, checks and deletes it; a release keeps it)
 const SPEECH_CACHE = 'daylog-speech-1';   // the same for speech to text (speech.js)
 const FOOD_CACHE = 'daylog-food-1';   // the same for Photo to calories (food.js)
@@ -91,7 +91,7 @@ self.addEventListener('fetch', (e) => {
   });
   /* v286: never a white screen on a weak connection. Network-first alone waited with no limit:
      on a signal that is up but passes no data, index.html or styles.css never came, nothing was
-     painted, and reopening Daylog hit the same wait (the maker, Dec 2026). Now, when the network
+     painted, and reopening Daylog hit the same wait (Dec 2026). Now, when the network
      has not answered in NET_WAIT_MS and a cached copy exists, the copy is served; the network
      answer still goes into the cache when it lands, so the next launch is current. Nothing
      cached: wait for the network as before. A network error falls back to the cache at once. */

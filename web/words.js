@@ -2,7 +2,7 @@
    mean the same get close lists. 4 layers of ModernBERT, worked out with whole numbers. No library, nothing leaves the phone.
    File: "DLM1", header length (u32), header (JSON), then the parts the header names. */
 (function (root) {
-const CORES = ['', ''];   // the heavy step as WebAssembly: core-dot (relaxed SIMD, Chrome 114), core (SIMD, Chrome 91)
+const CORES = ['', ''];   // the fast steps as WebAssembly, with relaxed SIMD (Chrome 114) and with SIMD (Chrome 91): engine/cores of kishore2494/daylog
   const erfTab = (() => { const t = new Float32Array(8194);   // gelu(x) between -8 and 8, read with a straight line between steps
     const erf = x => { const s = x < 0 ? -1 : 1; x = Math.abs(x); let a = x, r = x; if (x > 3.8) return s; for (let n = 1; n < 90; n++) { a *= -x * x / n; r += a / (2 * n + 1); } return s * r * 2 / Math.sqrt(Math.PI); };
     for (let i = 0; i < 8194; i++) { const x = (i - 4096) / 512; t[i] = x * 0.5 * (1 + erf(x / Math.SQRT2)); } return t; })();

@@ -15,8 +15,8 @@ android {
         applicationId 'io.github.kishore2494.dailypulse'
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 3380
-        versionName "338"
+        versionCode 3390
+        versionName "339"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     // the default, without "_*": nothing of the pages may be left out silently

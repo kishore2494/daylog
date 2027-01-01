@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <!-- Customize your theme here. -->
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <!-- Build 132: the window behind the WebView is the opening screen's navy, never white -->
+        <item name="android:windowBackground">@color/splashBackground</item>
+        <!-- The web app themes itself; never let OEM force-dark invert it -->
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+        <!-- Edge-to-edge, stated explicitly instead of inherited per-OEM.
+             Android 15+ (targetSdk 35+) enforces it anyway, so the only question is whether
+             WE control the result. Transparent bars plus the web layer's own safe-area
+             padding (viewport-fit=cover, and the topbar/nav CSS reading the safe-area inset
+             custom properties) is what keeps content clear of the cutout and the gesture
+             bar. enforceNavigationBarContrast is off because the nav bar sits over our own
+             translucent blurred tab bar, and the system scrim double-darkens it. -->
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
+        <item name="android:enforceStatusBarContrast" tools:targetApi="29">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
+    </style>
+
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+    </style>
+</resources>

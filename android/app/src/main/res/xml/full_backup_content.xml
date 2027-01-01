@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older backup rules (android:fullBackupContent); the same as
+     data_extraction_rules.xml (see there for why). Only <exclude> rules: with no <include>,
+     everything else is backed up exactly as before. -->
+<full-backup-content>
+    <exclude domain="file" path="recordings/" />
+    <exclude domain="sharedpref" path="dp_recorder.xml" />
+    <exclude domain="file" path="trips/" />
+    <exclude domain="file" path="speech/" />
+    <exclude domain="root" path="app_webview/Default/Service Worker/" />
+</full-backup-content>

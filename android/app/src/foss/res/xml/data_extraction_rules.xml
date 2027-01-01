@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer. Android's own backup may take the diary along only when the copy is encrypted on the phone, with the screen lock,
+     so that nobody who stores it can read it (Seedvault does that, Google's backup does with a lock set). Without that: no copy.
+     Never in it, as in the other edition: recordings, a trip that is still being recorded, and what can be fetched again
+     (language files, the files of the AI helpers): more than 25 MB, and Android would make no copy at all. -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="file" path="recordings/" />
+        <exclude domain="sharedpref" path="dp_recorder.xml" />
+        <exclude domain="file" path="trips/" />
+        <exclude domain="file" path="speech/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="recordings/" />
+        <exclude domain="sharedpref" path="dp_recorder.xml" />
+        <exclude domain="file" path="trips/" />
+        <exclude domain="file" path="speech/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+    </device-transfer>
+</data-extraction-rules>

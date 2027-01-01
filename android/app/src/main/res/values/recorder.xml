@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-form voice recorder (build 123): RecorderService, the "Record" launcher shortcut and the
+     widget's mic button. -->
+<resources>
+    <color name="recorder_shortcut_bg">#FF15172F</color>
+
+    <string name="recorder_channel">Recording</string>
+    <string name="recorder_channel_desc">Shows while Daylog records a voice journal, with Pause and Stop.</string>
+    <string name="recorder_notif_starting">Starting recording…</string>
+    <string name="recorder_notif_recording">Recording</string>
+    <string name="recorder_notif_text">Daylog voice journal</string>
+    <string name="recorder_notif_paused">Recording paused</string>
+    <string name="recorder_notif_paused_text">Paused at %1$s</string>
+    <string name="recorder_notif_saving">Saving recording…</string>
+    <string name="recorder_pause">Pause</string>
+    <string name="recorder_resume">Resume</string>
+    <string name="recorder_stop">Stop</string>
+    <string name="recorder_ended_title">Recording stopped</string>
+    <string name="recorder_ended_cap">It reached the 3-hour limit.</string>
+    <string name="recorder_ended_storage">The phone is almost out of space.</string>
+    <string name="recorder_ended_error">The microphone or storage stopped working.</string>
+    <string name="recorder_ended_saved">What was recorded is saved in Daylog.</string>
+
+    <string name="shortcut_record_short">Record</string>
+    <string name="shortcut_record_long">Record a voice journal</string>
+    <string name="shortcut_record_disabled">Recording is not available</string>
+    <string name="widget_record">Record a voice journal</string>
+</resources>

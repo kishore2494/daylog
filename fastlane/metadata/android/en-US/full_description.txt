@@ -1,0 +1,26 @@
+Daylog is a diary, a habit tracker and a life log in one app. Everything stays on your phone: there is no account, no server, no ads and no tracker.
+
+<b>One minute a day</b>
+Mood and energy in one tap, a checklist of habits, a line in the journal. Everything else is optional, and you can hide what you do not use.
+
+<b>Habits</b>
+Streaks that survive a skip day, times-a-week goals, counted habits and a strength score, so one missed day does not wipe out months.
+
+<b>Journal</b>
+Photos, voice notes, tags and search. Speak instead of typing: a recording becomes text on the phone itself, in more than 50 languages.
+
+<b>Measured by itself, if you want it</b>
+Screen time by app, and steps, sleep, workouts and heart rate from Health Connect (before Android 14 a separate app from Google; Daylog works without it). Each one has its own switch.
+
+<b>What your good days have in common</b>
+Daylog compares your own days and says what goes together with the better ones, only after enough days and with the size of the difference.
+
+<b>And if you need them</b>
+Time tracking as a coloured timeline, a focus timer, a gym log, meals with calories from a photo, money, tasks, walks and rides on a map, an app lock, a home screen widget.
+
+<b>What it connects to</b>
+Nothing, until you ask for it. Three AI helpers are downloaded if you tap Download and then work on the phone; from then on Daylog looks once a day whether there is a newer file. The street map behind a walk comes from OpenStreetMap if you switch it on.
+
+This edition contains no proprietary Google libraries and needs no Google Play services. You can take everything with you as a backup file, CSV or PDF, also from and to the version on Google Play.
+
+Daylog is not a medical device and does not diagnose, treat, cure or prevent any medical condition.

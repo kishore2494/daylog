@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GPS trips (build 125): TripService's notification. -->
+<resources>
+    <string name="trip_channel">Trips</string>
+    <string name="trip_channel_desc">Shows while Daylog records a walk, run or ride with GPS, with a Stop button.</string>
+    <string name="trip_notif_starting">Starting trip…</string>
+    <string name="trip_notif_title">Recording a %1$s</string>
+    <string name="trip_notif_waiting">Waiting for GPS…</string>
+    <string name="trip_notif_gps_off">Location is off. Turn it on to keep recording.</string>
+    <string name="trip_stop">Stop</string>
+    <string name="trip_kind_walk">walk</string>
+    <string name="trip_kind_run">run</string>
+    <string name="trip_kind_cycle">ride</string>
+    <string name="trip_kind_scooter">scooter ride</string>
+    <string name="trip_kind_drive">drive</string>
+    <string name="trip_ended_title">Trip stopped</string>
+    <string name="trip_ended_cap">It reached the 12-hour limit. Open Daylog to see it.</string>
+    <string name="trip_ended_other">Android stopped it. What was recorded is kept: open Daylog to see it.</string>
+</resources>

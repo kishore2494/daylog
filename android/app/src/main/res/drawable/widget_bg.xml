@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget card: deep ink (#15172F, the launcher icon's ground) with a faint sunrise glow in the
+     top corner, and a hairline so it still has an edge on a dark wallpaper. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_radius" />
+            <gradient android:angle="270" android:startColor="#FF1D1F3E" android:centerColor="#FF15172F" android:endColor="#FF0E1024" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_radius" />
+            <gradient android:type="radial" android:gradientRadius="170dp" android:centerX="0.08" android:centerY="0.0"
+                android:startColor="#33FF8A4C" android:endColor="#00FF8A4C" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_radius" />
+            <stroke android:width="1dp" android:color="#1FFFFFFF" />
+        </shape>
+    </item>
+</layer-list>

@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <queries>
+        <package android:name="com.google.android.apps.healthdata" />
+        <!-- Build 126, Screen time: the names and icons of the apps a person uses (any app with a
+             launcher icon), and the home screens that are left out of screen time. Android 11+
+             hides other apps without this. Deliberately not QUERY_ALL_PACKAGES. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+    </queries>
+
+    <!-- Backup rules (build 123): everything as before except the voice recordings and the
+         recorder's in-progress record; see res/xml/data_extraction_rules.xml. -->
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/full_backup_content"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        tools:targetApi="31">
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|mcc|mnc|touchscreen|layoutDirection|colorMode"
+            android:name=".MainActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Build 123: launcher shortcut "Record" (long-press the icon). -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Build 123: the "Record" shortcut's trampoline. Queues {action:'record'} and brings
+             MainActivity forward without the reload a static shortcut's CLEAR_TASK would cause
+             (its own taskAffinity keeps the clear inside its own task). Not exported: only the
+             launcher, starting our own shortcut on our behalf, reaches it. -->
+        <activity
+            android:name=".RecordShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="io.github.kishore2494.dailypulse.recordshortcut"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <activity
+            android:name=".AlarmActivity"
+            android:directBootAware="true"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- Health Connect requires a privacy-rationale target. Points at the in-app
+             privacy policy screen. Both the legacy and the Android 14+ alias are needed. -->
+        <activity-alias
+            android:name="ViewPermissionUsageActivity"
+            android:exported="true"
+            android:targetActivity=".MainActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
+
+        <receiver
+            android:name=".AlarmReceiver"
+            android:directBootAware="true"
+            android:exported="false" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <!-- a restart at night: the times of the alarms are known before the PIN is typed -->
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <!-- Build 135: a new time zone, and exact alarms being allowed -->
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- The share sheet's "an app was picked" callback (SharePlugin). Not exported: only
+             our own PendingIntent targets it. -->
+        <receiver
+            android:name=".SharePlugin$ShareChosenReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.kishore2494.dailypulse.SHARE_CHOSEN" />
+            </intent-filter>
+        </receiver>
+        <!-- Notification buttons for the activity timer. Not exported: only our own
+             PendingIntents target it. -->
+        <receiver
+            android:name=".TimerNotifPlugin$TimerActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.github.kishore2494.dailypulse.TIMER_PAUSE" />
+                <action android:name="io.github.kishore2494.dailypulse.TIMER_RESUME" />
+                <action android:name="io.github.kishore2494.dailypulse.TIMER_STOP" />
+            </intent-filter>
+        </receiver>
+        <!-- The "Today" home-screen widget (build 121): streak, today's mood, one-tap mood
+             faces. Not exported: the system's widget service delivers APPWIDGET_UPDATE to it
+             anyway, and its own midnight redraw (WIDGET_TICK) must come only from us. Taps open
+             MainActivity, which queues them for the web layer (WidgetBridgePlugin). -->
+        <receiver
+            android:name=".DaylogWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daylog_widget_info" />
+        </receiver>
+
+        <!-- Build 123: the long-form voice recorder. A foreground service of type microphone so
+             recording continues with the screen off or Daylog in the background; started only
+             from the app's own UI (RecorderService explains the Android 14+ rules). Not
+             exported: only Daylog and its own notification buttons start it. -->
+        <service
+            android:name=".RecorderService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Build 125: GPS trips. A foreground service of type location so a walk, run or ride
+             keeps recording with the screen off or Daylog in the background. Started only from
+             a tap in the app while it is on screen (while-in-use location, no background
+             location permission); TripService explains the rules. Not exported: only Daylog and
+             its own notification's Stop button start it. -->
+        <service
+            android:name=".TripService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <!-- Build 136: "Write down what I say". A job of Android's own scheduler (and, while Daylog is
+             on screen, a plain service) turns recordings into words on the phone, also with Daylog
+             closed. In a process of its own, so that a crash or a lack of memory there never takes
+             the app with it. No notification, no new permission, no connection. -->
+        <service
+            android:name=".SpeechJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":speech" />
+        <service
+            android:name=".SpeechService"
+            android:exported="false"
+            android:process=":speech" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
+        <!-- The pages bring their own emoji font. Without this, AndroidX asks Google Play services for one at every start,
+             and Android closes the app together with them when they hang. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
+        </provider>
+    </application>
+
+    <!-- Permissions -->
+
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Alarms do not survive a reboot; BootReceiver replays them from SharedPreferences. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Health Connect: read-only, and every one is optional. The app works fully without
+         any of them; today() simply returns null for whatever is not granted. -->
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <!-- Build 127: band data (a fitness band or ring writing to Health Connect). Still read-only
+         and optional, and asked for in a SEPARATE sheet only when the person turns on Settings ▸
+         Auto-tracking ▸ Band data; never together with the six above. Sleep stages
+         need nothing new: READ_SLEEP covers them. -->
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE_VARIABILITY" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <uses-permission android:name="android.permission.health.READ_RESPIRATORY_RATE" />
+    <uses-permission android:name="android.permission.health.READ_SKIN_TEMPERATURE" />
+    <uses-permission android:name="android.permission.health.READ_BODY_TEMPERATURE" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.READ_BLOOD_PRESSURE" />
+    <uses-permission android:name="android.permission.health.READ_FLOORS_CLIMBED" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_VO2_MAX" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Build 123: the long-form recorder's foreground service (RecorderService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Build 125: GPS trips (TripService). While-in-use location only: there is deliberately
+         no ACCESS_BACKGROUND_LOCATION; the foreground service started from a tap keeps the
+         access while the trip runs. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Trips are optional, so don't exclude devices without GPS -->
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Dictation is optional (you can always type), so don't exclude mic-less devices -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Screen time (digital wellbeing): special "Usage access" grant, user-enabled in system settings -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+
+    <uses-sdk tools:overrideLibrary="androidx.health.connect.client" />
+</manifest>

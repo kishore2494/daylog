@@ -1,0 +1,41 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: Three optional AI model files are downloaded from GitHub Pages after a
+      tap. They work on the phone; once one is there, the app looks once a day for a
+      newer file.
+  TetheredNet:
+    en-US: The optional street map behind a trip, off by default, loads tiles from
+      tile.openstreetmap.org.
+Categories:
+  - Habit Tracker
+  - Mental Health
+  - Note
+License: GPL-3.0-only
+AuthorName: kishore2494
+WebSite: https://kishore2494.github.io/daily-pulse/landing.html
+SourceCode: https://github.com/kishore2494/daylog
+IssueTracker: https://github.com/kishore2494/daylog/issues
+Changelog: https://github.com/kishore2494/daylog/releases
+
+AutoName: Daylog
+
+RepoType: git
+Repo: https://github.com/kishore2494/daylog.git
+
+Builds:
+  - versionName: '338'
+    versionCode: 3380
+    commit: COMMIT
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y rustup gcc libc-dev
+    gradle:
+      - foss
+    build: ../../engine/build.sh
+    ndk: 28.2.13676358
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9]+$
+CurrentVersion: '338'
+CurrentVersionCode: 3380

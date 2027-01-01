@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Daylog</string>
+    <string name="title_activity_main">Daylog</string>
+    <string name="package_name">io.github.kishore2494.dailypulse</string>
+    <string name="custom_url_scheme">io.github.kishore2494.dailypulse</string>
+</resources>

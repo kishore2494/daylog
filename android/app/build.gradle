@@ -1,0 +1,118 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+/* Two editions from one source:
+     foss   for F-Droid: no Google library, and the pages (../../web) are inside the app
+     play   for Google Play: opens the same pages from the website, and has the four plugins in src/play
+   The speech engine is built from source first: engine/build.sh puts its files into engine/out. */
+def engine = rootProject.file('../engine/out'), web = rootProject.file('../web')
+def pages = layout.buildDirectory.dir('generated/fossPages')
+
+android {
+    namespace = 'io.github.kishore2494.dailypulse'
+    compileSdk = 36
+    defaultConfig {
+        applicationId 'io.github.kishore2494.dailypulse'
+        minSdkVersion 24
+        targetSdkVersion 36
+        versionCode 3380
+        versionName "338"
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    // the default, without "_*": nothing of the pages may be left out silently
+    androidResources { ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~' }
+    flavorDimensions = ['edition']
+    productFlavors {
+        foss { dimension 'edition'; isDefault = true }
+        play { dimension 'edition'; versionCode 137; versionName "97" }
+    }
+    buildTypes {
+        // -PtestId=.probe: a second app next to the installed one, for trying something on a phone in use
+        debug { applicationIdSuffix project.findProperty('testId') ?: '' }
+        release {
+            vcsInfo.include = false   // the file must come out the same wherever it is built
+            /* proguard-rules.pro keeps everything Capacitor finds by reflection (plugins, @PluginMethod). */
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_21; targetCompatibility JavaVersion.VERSION_21 }
+    kotlinOptions { jvmTarget = '21' }
+    sourceSets {
+        main.jniLibs.srcDirs = [new File(engine, 'jniLibs')]
+        foss.assets.srcDir pages
+    }
+    packagingOptions { jniLibs { keepDebugSymbols += '**/*.so' } }   // engine/build.sh has stripped them already
+    dependenciesInfo { includeInApk = false; includeInBundle = false }   // a block only Google can read
+    buildFeatures { buildConfig = false }
+}
+
+dependencies {
+    // Capacitor from Maven Central: the same code as its npm packages, so no Node is needed to build
+    implementation('com.capacitorjs:core') { version { strictly '8.4.2' } }
+    implementation 'com.capacitorjs:app:8.1.1'
+    implementation 'com.capacitorjs:local-notifications:8.2.1'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.3.0'
+    implementation 'androidx.core:core-splashscreen:1.2.0'
+    implementation 'androidx.biometric:biometric:1.1.0'                    // App lock: fingerprint or face
+    implementation 'androidx.health.connect:connect-client:1.1.0'          // steps, sleep, workouts; read only, each one optional
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+
+    // Google Play only. None of this is in the edition for F-Droid.
+    playImplementation 'com.android.billingclient:billing:8.3.0'
+    playImplementation 'com.google.android.play:review:2.0.2'
+    playImplementation 'com.google.android.gms:play-services-auth:22.0.0'
+    playImplementation 'com.google.android.gms:play-services-location:21.3.0'
+
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+}
+
+/* The pages inside the app. Left out: Google Drive sync, the Google Sheet script and the service worker (the pages are already on the phone).
+   index.html says which edition it is; app.js looks at window.DAYLOG_EDITION. speech.js holds the size and SHA-256 of the engine it may load. */
+def fossPages = tasks.register('fossPages', Copy) {
+    inputs.dir(web); inputs.dir(engine)
+    into pages.map { it.dir('public') }
+    from(web) {
+        exclude 'drive.js', 'drive-media.js', 'sw.js', 'sheets-setup.html', 'google-apps-script/**', '**/*.md', '**/.DS_Store'
+        filesMatching('index.html') {
+            filter { String l -> l.contains('<script src="drive.js') || l.contains('<script src="drive-media.js') ? '' :
+                l.contains('Content-Security-Policy') && l.contains('<meta') ? l.replaceAll(/ https:\/\/[a-z.]*google[a-z]*\.com/, '').replace("frame-src;", "frame-src 'none';").replace('frame-src"', "frame-src 'none'\"") :
+                l.contains('<head>') ? l.replace('<head>', "<head>\n<script>window.DAYLOG_EDITION = 'foss';</script>") : l }
+        }
+        filesMatching('guide.html') { filter { String l -> l.contains('data-ed="play"') ? '' : l } }   // lines about Google Drive
+        filesMatching('speech.js') {
+            filter { String l ->
+                if (!l.trim().startsWith('const ENGINE = {')) return l
+                def one = ['speech-engine.wasm', 'speech-engine-relaxed.wasm'].collect { n ->
+                    def b = new File(engine, "web/$n").bytes
+                    "'$n': [${b.length}, '${java.security.MessageDigest.getInstance('SHA-256').digest(b).encodeHex()}']"
+                }
+                "  const ENGINE = { ${one.join(', ')} };"
+            }
+        }
+        // the fast steps of search by meaning and photo to calories: engine/cores, as text in the page's own program
+        ['words.js': 'words', 'photo-eye.js': 'eye'].each { page, core -> filesMatching(page) {
+            filter { String l -> l.startsWith("const CORES = ['', '']") ? "const CORES = [${['-dot', ''].collect { n -> "'" + new File(engine, "cores/$core${n}.wasm").bytes.encodeBase64() + "'" }.join(', ')}];" : l }
+        } }
+        filteringCharset = 'UTF-8'
+    }
+    from(new File(engine, 'web')) { include '*.wasm' }
+    doLast {
+        def html = pages.get().file('public/index.html').asFile.text
+        if (!html.contains("DAYLOG_EDITION = 'foss'") || html.contains('drive.js') || !html.contains("script-src-elem 'self'; ") || html.contains('accounts.google.com')) throw new GradleException('index.html was not turned into the F-Droid edition')
+        ['words.js', 'photo-eye.js'].each { if ((pages.get().file("public/$it").asFile.text =~ /(?m)^const CORES = \['AGFzbQE[\w+\/=]+', 'AGFzbQE[\w+\/=]+'];$/).count != 1) throw new GradleException("$it is without its engine/cores") }
+    }
+}
+tasks.configureEach { t ->
+    if (t.name.contains('Foss') && (t.name.contains('Assets') || t.name.toLowerCase().contains('lint'))) t.dependsOn fossPages
+}
+tasks.named('preBuild') {
+    doFirst {
+        if (!new File(engine, 'jniLibs/arm64-v8a/libdaylogspeech.so').exists()) throw new GradleException('Build the speech engine first: engine/build.sh (see README.md)')
+    }
+}

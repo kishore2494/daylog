@@ -1,0 +1,53 @@
+name: F-Droid
+
+# The recipe in fdroid/, checked, scanned and built with F-Droid's own tools in F-Droid's own container; the result must be the same file, byte for byte, as ours.
+on:
+  push:
+    branches: ['fdroid-*']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps: &steps
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: |
+          mkdir -p out; chmod 777 out
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/out:/out" -e LOCAL=1 -e COMMIT=$(git rev-parse HEAD) registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie bash /src/fdroid/check.sh $GITHUB_JOB
+      - uses: actions/upload-artifact@v4
+        if: github.job == 'build'
+        with: { name: fdroid-apk, path: out, retention-days: 14 }
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps: *steps
+  ours:   # the same source on another machine, without F-Droid's tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358 engine/build.sh
+          cd android && ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx4g :app:assembleFossRelease
+      - uses: actions/upload-artifact@v4
+        with: { name: our-apk, path: android/app/build/outputs/apk/foss/release, retention-days: 14 }
+  same:
+    needs: [build, ours]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: x }
+      - run: |
+          A=$(ls x/fdroid-apk/*.apk) B=$(ls x/our-apk/*.apk); sha256sum "$A" "$B"
+          cmp "$A" "$B" && echo "the same file" && exit
+          mkdir a b; unzip -q "$A" -d a; unzip -q "$B" -d b; diff -rq a b; exit 1

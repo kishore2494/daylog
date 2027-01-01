@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Daylog "Today" widget, one row high and wide enough (4x1): today's state beside the faces,
+     then the mic button (build 123). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:clipToOutline="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="9dp"
+    android:paddingBottom="6dp">
+
+    <LinearLayout
+        android:layout_width="84dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/w_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="Not logged"
+            android:textColor="@color/widget_ink"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/w_sub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="Tap a face"
+            android:textColor="@color/widget_ink_muted"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <TextView android:id="@+id/w_f1" style="@style/DaylogWidgetFace" android:layout_marginStart="2dp" android:layout_marginEnd="2dp" android:textSize="18sp" android:text="😣" />
+        <TextView android:id="@+id/w_f2" style="@style/DaylogWidgetFace" android:layout_marginStart="2dp" android:layout_marginEnd="2dp" android:textSize="18sp" android:text="😕" />
+        <TextView android:id="@+id/w_f3" style="@style/DaylogWidgetFace" android:layout_marginStart="2dp" android:layout_marginEnd="2dp" android:textSize="18sp" android:text="😐" />
+        <TextView android:id="@+id/w_f4" style="@style/DaylogWidgetFace" android:layout_marginStart="2dp" android:layout_marginEnd="2dp" android:textSize="18sp" android:text="🙂" />
+        <TextView android:id="@+id/w_f5" style="@style/DaylogWidgetFace" android:layout_marginStart="2dp" android:layout_marginEnd="2dp" android:textSize="18sp" android:text="😄" />
+    </LinearLayout>
+
+    <!-- Build 123: record a voice journal. -->
+    <ImageView
+        android:id="@+id/w_mic"
+        android:layout_width="32dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="4dp"
+        android:background="@drawable/widget_mic_bg"
+        android:contentDescription="@string/widget_record"
+        android:scaleType="center"
+        android:src="@drawable/widget_mic" />
+</LinearLayout>

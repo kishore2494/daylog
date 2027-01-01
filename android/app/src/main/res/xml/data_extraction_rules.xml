@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ backup rules (android:dataExtractionRules). Everything is backed up and
+     transferred exactly as before, EXCEPT the voice recorder's data (build 123):
+     - files/recordings/: voice recordings stay on this phone (the app promises it), and an hour
+       of audio (~29 MB) would exceed Auto Backup's 25 MB quota, which stops the app's WHOLE cloud
+       backup, the journal in WebView storage included.
+     - shared_prefs/dp_recorder.xml: the "recording in progress" record. Restored on a new phone
+       it would announce a recovered recording that is not there.
+     The share sheet's copies live in the cache, which is never backed up.
+     - files/trips/ (build 125): a GPS trip still recording, or one Daylog has not saved yet.
+       The saved trip itself lives in WebView storage with the rest of the journal; a half-done
+       trip file restored on another phone would announce a trip that was never finished there.
+     - files/speech/ (build 136): language files of about 45 MB each, which can be fetched again, and
+       words on their way into the journal.
+     - app_webview/Default/Service Worker/ (build 137): the files of the AI helpers (up to 45 MB) and the kept copy of the
+       website. Both are fetched again; with them inside, the backup is over the 25 MB and Android makes none at all.
+     Only <exclude> rules: with no <include>, all other data stays included. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="recordings/" />
+        <exclude domain="sharedpref" path="dp_recorder.xml" />
+        <exclude domain="file" path="trips/" />
+        <exclude domain="file" path="speech/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="recordings/" />
+        <exclude domain="sharedpref" path="dp_recorder.xml" />
+        <exclude domain="file" path="trips/" />
+        <exclude domain="file" path="speech/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+    </device-transfer>
+</data-extraction-rules>

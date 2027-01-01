@@ -1,0 +1,13 @@
+{
+	"appId": "io.github.kishore2494.dailypulse",
+	"appName": "Daylog",
+	"webDir": "public",
+	"android": {
+		"allowMixedContent": false,
+		"appendUserAgent": "Daylog (+https://github.com/kishore2494/daylog)"
+	},
+	"plugins": {
+		"LocalNotifications": { "smallIcon": "ic_stat_notify", "importance": 5 },
+		"SystemBars": { "style": "DARK" }
+	}
+}

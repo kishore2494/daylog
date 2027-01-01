@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Only in the edition for Google Play: what needs Google Play services. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <application>
+        <!-- Build 135: what Android's activity recognition noticed (walking, cycling, a vehicle).
+             Not exported: only our own PendingIntent, handed to Play services, targets it. -->
+        <receiver
+            android:name=".MoveReceiver"
+            android:exported="false" />
+    </application>
+
+    <!-- Build 135: noticing travel by itself (MoveReceiver). Asked for only when the person switches
+         Travel on, at the foot of the Time screen. Motion sensors only, never a location. The second
+         line is the same permission on Android 9 and older, where it is given at install. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" android:maxSdkVersion="28" />
+</manifest>

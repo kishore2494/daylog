@@ -1,0 +1,16 @@
+.DS_Store
+._*
+/out/
+/node_modules/
+/engine/out/
+/engine/**/target/
+/android/.gradle/
+/android/**/build/
+/android/local.properties
+/android/.idea/
+/android/.kotlin/
+/android/app/src/androidTest/assets/
+*.jks
+*.keystore
+*.apk
+*.aab

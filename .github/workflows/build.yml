@@ -1,0 +1,133 @@
+name: build
+
+# Everything from source: the speech engine (Rust), both editions of the app, the unit tests, and the F-Droid edition on an emulator without Google.
+on:
+  push:
+    branches: [main, 'try-*']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions: { contents: read }
+env: { NDK_VERSION: 28.2.13676358 }
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: kept
+        uses: actions/cache@v4
+        with: { path: engine/out, key: "engine-${{ env.NDK_VERSION }}-${{ hashFiles('engine/**') }}" }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION engine/build.sh
+      - run: cd engine/out && find . -type f | xargs sha256sum; grep -o "ENGINE = {[^}]*}" ../../web/speech.js
+      - run: node tests/cores.mjs
+      - uses: actions/upload-artifact@v4
+        with: { name: engine, path: engine/out, retention-days: 14 }
+
+  app:
+    needs: engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: foss-release, tasks: ':app:assembleFossRelease' }
+          - { kind: foss-debug, tasks: ':app:testFossDebugUnitTest :app:assembleFossDebug :app:assembleFossDebugAndroidTest' }
+          - { kind: play, tasks: ':app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assemblePlayRelease' }
+    defaults: { run: { working-directory: android } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: engine, path: engine/out }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - if: matrix.kind == 'foss-debug'
+        name: a spoken sentence for the device test (Kennedy 1961, public domain), as the recorder saves it
+        run: |
+          pip -q install imageio-ffmpeg==0.6.0; ffmpeg() { "$(python3 -c 'import imageio_ffmpeg as f; print(f.get_ffmpeg_exe())')" "$@"; }; mkdir -p app/src/androidTest/assets; cd app/src/androidTest/assets
+          curl -sSfL -o /tmp/j.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.7.4/samples/jfk.wav
+          A="-ac 1 -ar 44100 -c:a aac -b:a 64k -y -loglevel error"; ffmpeg -i /tmp/j.wav $A jfk.m4a; ffmpeg -i /tmp/j.wav -af "apad=pad_dur=3,aloop=9:size=2000000" $A long.m4a
+      - run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx4g ${{ matrix.tasks }}
+      - if: matrix.kind != 'foss-release'
+        run: |
+          python3 - <<'P'
+          import glob, xml.etree.ElementTree as E
+          for f in sorted(glob.glob('app/build/test-results/*/*.xml')):
+              r = E.parse(f).getroot(); print(r.get('name'), r.get('tests'), 'tests', r.get('failures'), 'failures', r.get('errors'), 'errors')
+          P
+      - if: matrix.kind == 'foss-release'
+        name: nothing of Google's may be inside
+        run: |
+          A=$(ls app/build/outputs/apk/foss/release/*.apk); ls -l "$A"; BT=$ANDROID_HOME/build-tools/36.0.0
+          $BT/aapt2 dump permissions "$A" | sort; $BT/aapt2 dump badging "$A" | grep -E "^package|native-code|sdkVersion"
+          mkdir /tmp/x && cd /tmp/x && unzip -q "$OLDPWD/$A"; for d in classes*.dex; do $BT/dexdump "$d" | grep -oE "Class descriptor  : '[^']+'" | cut -d"'" -f2; done | sort -u > ../classes.txt; wc -l < ../classes.txt
+          if grep -E '^L(com/google/android/(gms|play)|com/android/(billingclient|vending)|com/google/firebase|com/google/mlkit)/' ../classes.txt; then echo "Google code is inside"; exit 1; fi
+          if $BT/aapt2 dump xmltree --file AndroidManifest.xml "$OLDPWD/$A" | grep EmojiCompat; then echo "asks Google for a font"; exit 1; fi
+          ls assets/public | head -80; ! ls assets/public | grep -E '^(drive|drive-media|sw)\.js$'; unzip -v "$OLDPWD/$A" | tail -1
+      - uses: actions/upload-artifact@v4
+        with: { name: "apk-${{ matrix.kind }}", path: android/app/build/outputs/apk, retention-days: 14 }
+
+  phone:
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { api: [30, 34, 35] } }   # from 35 on the page also lies under the bars; 30: an old phone
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { pattern: apk-foss-*, path: apk }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: '${{ matrix.api }}', target: default, arch: x86_64, profile: pixel_6, disable-animations: true, script: bash tests/phone.sh }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'phone-${{ matrix.api }}', path: out, retention-days: 14 }
+
+  alarms:
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { api: [30, 34, 35] } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: apk-foss-debug, path: apk }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: '${{ matrix.api }}', target: default, arch: x86_64, profile: pixel_6, disable-animations: true, script: bash tests/alarm.sh }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'alarms-${{ matrix.api }}', path: out, retention-days: 14 }
+
+  phone-play:   # the edition for Google Play with these pages, before they go to the website
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: apk-play, path: apk }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 34, target: google_apis, arch: x86_64, profile: pixel_6, disable-animations: true, script: bash tests/phone-play.sh }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: phone-play, path: out, retention-days: 14 }

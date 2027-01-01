@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Daylog mark without its square: a sunrise half-sun over three log lines.
+     Same geometry as store/brand/daylog-logo.svg, cropped to the drawing (x 100-412, y 138-416). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="26dp"
+    android:height="23dp"
+    android:viewportWidth="312"
+    android:viewportHeight="278">
+    <path android:pathData="M30,126 A126,126 0 0 1 282,126 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="156" android:startY="0" android:endX="156" android:endY="126">
+                <item android:offset="0" android:color="#FFFFD36E" />
+                <item android:offset="0.55" android:color="#FFFF8A4C" />
+                <item android:offset="1" android:color="#FFFF4F6D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFF4E6" android:pathData="M12,150 h288 a12,12 0 0 1 0,24 h-288 a12,12 0 0 1 0,-24 z" />
+    <path android:fillColor="#FFFFF4E6" android:fillAlpha="0.72" android:pathData="M56,202 h200 a12,12 0 0 1 0,24 h-200 a12,12 0 0 1 0,-24 z" />
+    <path android:fillColor="#FFFFF4E6" android:fillAlpha="0.44" android:pathData="M100,254 h112 a12,12 0 0 1 0,24 h-112 a12,12 0 0 1 0,-24 z" />
+</vector>

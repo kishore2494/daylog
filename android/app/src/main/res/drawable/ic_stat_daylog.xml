@@ -1,0 +1,27 @@
+<!--
+  Notification small icon: the Daylog pulse line, as a white silhouette on transparent.
+
+  Android REQUIRES this shape: from API 21 the system draws the small icon as a mask, keeping
+  only the alpha channel and tinting it. Anything with colour or a background comes out as a
+  grey blob. That is why the launcher icon (a white pulse on a blue gradient) cannot be used
+  here — the blue square would become the whole icon.
+
+  Before this file existed there was no notification icon at all, so Capacitor fell back to
+  Android's generic info glyph and every Daylog notification showed a plain "i".
+
+  Drawn at 24dp with a 2.2dp stroke and round caps: the standard notification metric, and
+  thin enough to stay legible in a 18dp status bar slot.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M1.5,12 L6.2,12 L8.4,6.6 L11.6,17.6 L14.4,9.8 L16.2,12 L22.5,12"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+</vector>

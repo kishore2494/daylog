@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen widget (build 121): the app's brand, deep ink ground, cream ink, sunrise accent.
+     The widget draws its own dark card, so it reads the same on light and dark wallpapers. -->
+<resources>
+    <color name="widget_ink">#FFFFF4E6</color>
+    <color name="widget_ink_muted">#B8FFF4E6</color>
+    <color name="widget_amber">#FFFFD36E</color>
+    <dimen name="widget_radius">22dp</dimen>
+
+    <string name="widget_label">Daylog · Today</string>
+    <string name="widget_description">Today at a glance: your streak, and your mood in one tap.</string>
+
+    <style name="DaylogWidgetFace">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:background">@drawable/widget_face</item>
+        <item name="android:textColor">@color/widget_ink</item>
+    </style>
+</resources>

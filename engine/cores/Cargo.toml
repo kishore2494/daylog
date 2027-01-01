@@ -1,0 +1,13 @@
+[package]
+name = "daylog-cores"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The fast steps of Daylog's own two small engines: search by meaning (web/words.js) and photo to calories (web/photo-eye.js)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+eye = []

@@ -1,0 +1,11 @@
+# One workspace for all crates: their names inside the finished files then do not depend on the folder they are built in,
+# so anyone gets the same files, byte for byte. build.sh sets lto per target.
+[workspace]
+members = ["tinyasr", "web", "cores"]
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

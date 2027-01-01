@@ -1,0 +1,11 @@
+{
+	"appId": "io.github.kishore2494.dailypulse",
+	"appName": "Daylog",
+	"webDir": "public",
+	"server": { "url": "http://127.0.0.1:8077/", "cleartext": true },
+	"android": { "allowMixedContent": false },
+	"plugins": {
+		"LocalNotifications": { "smallIcon": "ic_stat_notify", "importance": 5 },
+		"SystemBars": { "style": "DARK" }
+	}
+}

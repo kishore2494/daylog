@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher shortcuts (long-press the Daylog icon), build 123. "Record" opens Daylog with
+     {action:'record'} queued; the web app opens the Recordings screen and starts recording.
+     The target is RecordShortcutActivity, a non-exported trampoline (see its class comment):
+     the launcher starts shortcuts on behalf of the publishing app, so it can reach it, and no
+     other app can. targetPackage must equal applicationId. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Launcher shortcuts exist from Android 7.1 (API 25); on 7.0 this file is simply unused. -->
+    <shortcut
+        android:enabled="true"
+        tools:targetApi="25"
+        android:icon="@drawable/ic_shortcut_record"
+        android:shortcutDisabledMessage="@string/shortcut_record_disabled"
+        android:shortcutId="record"
+        android:shortcutLongLabel="@string/shortcut_record_long"
+        android:shortcutShortLabel="@string/shortcut_record_short">
+        <intent
+            android:action="io.github.kishore2494.dailypulse.SHORTCUT_RECORD"
+            android:targetClass="io.github.kishore2494.dailypulse.RecordShortcutActivity"
+            android:targetPackage="io.github.kishore2494.dailypulse" />
+    </shortcut>
+</shortcuts>

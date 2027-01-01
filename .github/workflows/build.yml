@@ -40,7 +40,7 @@ jobs:
         include:
           - { kind: foss-release, tasks: ':app:assembleFossRelease' }
           - { kind: foss-debug, tasks: ':app:testFossDebugUnitTest :app:assembleFossDebug :app:assembleFossDebugAndroidTest' }
-          - { kind: play, tasks: ':app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assemblePlayRelease' }
+          - { kind: play, tasks: ':app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assemblePlayRelease :app:bundlePlayRelease' }
     defaults: { run: { working-directory: android } }
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +75,9 @@ jobs:
           ls assets/public | head -80; ! ls assets/public | grep -E '^(drive|drive-media|sw)\.js$'; unzip -v "$OLDPWD/$A" | tail -1
       - uses: actions/upload-artifact@v4
         with: { name: "apk-${{ matrix.kind }}", path: android/app/build/outputs/apk, retention-days: 14 }
+      - uses: actions/upload-artifact@v4   # unsigned; the key for Google Play is on one computer only
+        if: matrix.kind == 'play'
+        with: { name: bundle-play, path: android/app/build/outputs/bundle, retention-days: 14 }
 
   phone:
     needs: app

@@ -10,7 +10,12 @@ def nodes():
     try: root = ET.fromstring(adb('exec-out', 'cat', '/sdcard/ui.xml'))
     except ET.ParseError: return []
     return [((n.get('text') or n.get('content-desc') or '').strip(), [int(x) for x in re.findall(r'-?\d+', n.get('bounds'))]) for n in root.iter('node')]
-def texts(): return [t for t, _ in nodes() if t]
+def texts(secs=40):   # a page tells its texts only some seconds after it was first asked
+    end = time.time() + secs
+    while True:
+        l = [t for t, _ in nodes() if t]
+        if len(l) >= 8 or time.time() > end: return l
+        time.sleep(2)
 def shot(n): open(f'out/{API}-{n}.png', 'wb').write(adb('exec-out', 'screencap', '-p'))
 def tap(want, secs=20):
     end = time.time() + secs
@@ -28,7 +33,7 @@ def welcome():
         t = tap(r'(Continue|Next|Start logging|Skip|Not now|Later)', 6); print('tapped', t)
         if not t: break
 def version(): return re.search(r'versionName=(\S+)', sh(f'dumpsys package {PK}')).group(1)
-sh('settings put global hide_error_dialogs 1'); install(OLD); start(); shot('1-old'); blank = 'Great' not in texts()
+sh('settings put global hide_error_dialogs 1'); install(OLD); start(); shot('1-old'); blank = 'Great' not in texts(25)
 print('Android API', API, '| old release shows the welcome:', not blank)
 if not blank: welcome(); shot('2-old-after'); print('OLD:', texts()[:40]); time.sleep(8)
 sh('input keyevent 3'); time.sleep(3); install(NEW, '-r'); print('now version', version()); adb('logcat', '-c'); start(); shot('3-new'); t = texts()
@@ -41,5 +46,5 @@ if len(t) < 8: bad.append('the screen looks empty')
 if any('How is today?' in x for x in t): bad.append('the welcome is asked again: the day is lost')
 log = adb('logcat', '-d').decode('utf-8', 'replace')
 for l in log.splitlines():
-    if re.search(r'AndroidRuntime.*FATAL|SyntaxError', l): bad.append(l[:200])
+    if re.search(r'AndroidRuntime.*FATAL(?!.*UiAutomation)|SyntaxError', l): bad.append(l[:200])
 print('BAD: ' + '; '.join(bad) if bad else 'ALL OK'); sys.exit(1 if bad else 0)

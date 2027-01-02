@@ -28,7 +28,8 @@ def install(v, *a):
     r = subprocess.run(['adb', 'install', *a, f'Daylog-{v}.apk'], capture_output=True, text=True); print('install', v, *a, r.stdout.strip()[-60:], r.stderr.strip()[-200:])
     if r.returncode: bad.append('install ' + v)
 def welcome():
-    print('mood:', tap(r'Great'))
+    m = tap(r'Great', 60); print('mood:', m)
+    if not m: bad.append('this test could not tap a mood')
     for _ in range(8):
         t = tap(r'(Continue|Next|Start logging|Skip|Not now|Later)', 6); print('tapped', t)
         if not t: break

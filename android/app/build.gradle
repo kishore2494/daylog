@@ -15,8 +15,8 @@ android {
         applicationId 'io.github.kishore2494.dailypulse'
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 3390
-        versionName "339"
+        versionCode 3410
+        versionName "341"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     // the default, without "_*": nothing of the pages may be left out silently
@@ -78,7 +78,7 @@ def fossPages = tasks.register('fossPages', Copy) {
     inputs.dir(web); inputs.dir(engine)
     into pages.map { it.dir('public') }
     from(web) {
-        exclude 'drive.js', 'drive-media.js', 'sw.js', 'sheets-setup.html', 'google-apps-script/**', '**/*.md', '**/.DS_Store'
+        exclude 'drive.js', 'drive-media.js', 'sw.js', 'english-engine.js', 'english-worker.js', 'spoken.js', 'sheets-setup.html', 'google-apps-script/**', '**/*.md', '**/.DS_Store'
         filesMatching('index.html') {
             filter { String l -> l.contains('<script src="drive.js') || l.contains('<script src="drive-media.js') ? '' :
                 l.contains('Content-Security-Policy') && l.contains('<meta') ? l.replaceAll(/ https:\/\/[a-z.]*google[a-z]*\.com/, '').replace("frame-src;", "frame-src 'none';").replace('frame-src"', "frame-src 'none'\"") :

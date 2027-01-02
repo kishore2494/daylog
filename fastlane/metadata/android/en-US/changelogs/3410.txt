@@ -1,0 +1,2 @@
+New: recordings in Tamil, Hindi and other Indian languages can be written in English letters, the way people type them in chats.
+Fixed: on phones with an old Android System WebView (Android 9) the screen stayed empty. Where the WebView is too old to run Daylog, the app now says what to update.

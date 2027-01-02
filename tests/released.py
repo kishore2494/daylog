@@ -28,20 +28,24 @@ def install(v, *a):
     r = subprocess.run(['adb', 'install', *a, f'Daylog-{v}.apk'], capture_output=True, text=True); print('install', v, *a, r.stdout.strip()[-60:], r.stderr.strip()[-200:])
     if r.returncode: bad.append('install ' + v)
 def welcome():
-    m = tap(r'Great', 60); print('mood:', m)
-    if not m: bad.append('this test could not tap a mood')
+    m = tap(r'Great', 30); print('mood:', m)
+    if not m: return False
     for _ in range(8):
         t = tap(r'(Continue|Next|Start logging|Skip|Not now|Later)', 6); print('tapped', t)
-        if not t: break
+        if not t: return True
+    return True
 def version(): return re.search(r'versionName=(\S+)', sh(f'dumpsys package {PK}')).group(1)
 sh('settings put global hide_error_dialogs 1'); install(OLD); start(); shot('1-old'); blank = 'Great' not in texts(25)
 print('Android API', API, '| old release shows the welcome:', not blank)
-if not blank: welcome(); shot('2-old-after'); print('OLD:', texts()[:40]); time.sleep(8)
+if not blank:
+    blank = not welcome(); shot('2-old-after'); print('OLD:', texts()[:40]); time.sleep(8)
+    if blank: print('the old release shows its welcome where nobody can tap it (Android 11 with its first WebView)')
 sh('input keyevent 3'); time.sleep(3); install(NEW, '-r'); print('now version', version()); adb('logcat', '-c'); start(); shot('3-new'); t = texts()
 if version() != NEW: bad.append('version')
 if blank:
     if 'Great' not in t: bad.append('the new release shows no welcome')
-    welcome(); shot('4-new-after'); sh(f'am force-stop {PK}'); start(); shot('5-new-again'); t = texts()
+    if not welcome(): bad.append('no mood could be tapped in the new release')
+    shot('4-new-after'); sh(f'am force-stop {PK}'); start(); shot('5-new-again'); t = texts()
 print('NEW:', t[:40])
 if len(t) < 8: bad.append('the screen looks empty')
 if any('How is today?' in x for x in t): bad.append('the welcome is asked again: the day is lost')
